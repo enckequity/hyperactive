@@ -33,7 +33,7 @@ BRIEF_SCRIPT = "hyperactive_brief.py"
 BRIEF_SKILL = f"{PLUGIN}:brief"
 BRIEF_PROMPT = ("Write the user's daily brief from the hyperactive data above, following the "
                 f"{BRIEF_SKILL} skill. Use only that data.")
-PULSE_SETTINGS = ("quiet_hours", "card_timeout", "stale_after", "max_items")
+PULSE_SETTINGS = ("quiet_hours", "card_timeout", "stale_after", "max_items", "max_messages_per_day")
 _HERE = Path(__file__).resolve().parent
 
 _SHIM = '''# Installed by the hyperactive Hermes plugin. Re-created by `hermes hyperactive setup`.
