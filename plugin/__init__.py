@@ -567,6 +567,16 @@ def _attention_lines(conn, at) -> list[str]:
     return lines
 
 
+def _approval_waiting() -> bool:
+    """True while a native approval ask waits in this session: a bare yes or no belongs to that ask first, never to a tap card."""
+    try:
+        from tools.approval import has_blocking_approval
+        from tools.approval_context import get_current_session_key
+        return bool(has_blocking_approval(get_current_session_key()))
+    except Exception:
+        return False  # outside Hermes, or no approval layer: nothing can be waiting
+
+
 def pre_llm_call(user_message="", **_kw):
     """Before each turn: (1) if the user's whole message is one option of the only card awaiting an
     answer ("skip"), or names a card and an option ("2 skip"), answer it here, deterministically;
@@ -577,7 +587,7 @@ def pre_llm_call(user_message="", **_kw):
         try:
             at = store.now()
             notes = []
-            awaiting = store.open_cards(conn, asked_only=True)
+            awaiting = [] if _approval_waiting() else store.open_cards(conn, asked_only=True)
             targeted = re.fullmatch(r"\s*(?:card\s*)?(\d+)[\s:,]+(\S+)\s*", text, re.I)
             if targeted:  # "2 skip" / "card 2: skip" picks the card when several are waiting
                 awaiting = [c for c in awaiting if c["id"] == int(targeted.group(1))]

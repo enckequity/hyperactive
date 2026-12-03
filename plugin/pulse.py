@@ -14,7 +14,9 @@ pre-run script of an agent-mode cron job. It changes nothing; empty output skips
 
 from __future__ import annotations
 
+import importlib.util
 import json
+import os
 import sys
 from datetime import datetime, time, timedelta
 from pathlib import Path
@@ -48,6 +50,34 @@ def in_quiet_hours(spec: str, at: datetime) -> bool:
     start, end = time.fromisoformat(start_s), time.fromisoformat(end_s)
     t = store.local(at).time()
     return start <= t < end if start < end else (t >= start or t < end)
+
+
+LEDGER_DIRS = ("/opt/hermes/plugins/brand-guard",)  # fixed install path only: never taken from the environment
+
+
+def _shared_ledger():
+    """TeamShift's one daily budget for every proactive nudge (#6966), from the brand-guard plugin, or None where it is not installed."""
+    for base in LEDGER_DIRS:
+        path = Path(base) / "proactive_ledger.py" if base else None
+        if path and path.is_file():
+            try:
+                spec = importlib.util.spec_from_file_location("ts_proactive_ledger", path)
+                mod = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(mod)
+                return mod
+            except Exception:
+                return None
+    return None
+
+
+def _shared_cap():
+    """teamshift.proactive_daily_cap from Hermes' config (the ledger's default when unset)."""
+    try:
+        from hermes_cli.config import load_config
+        cap = ((load_config() or {}).get("teamshift") or {}).get("proactive_daily_cap")
+    except Exception:
+        return {}
+    return {"cap": cap} if isinstance(cap, int) and not isinstance(cap, bool) else {}
 
 
 def messages_today(conn, at: datetime) -> int:
@@ -111,6 +141,13 @@ def run(data_dir: Path, at: datetime | None = None) -> str:
         daily = int(cfg["max_messages_per_day"])
         if daily > 0 and messages_today(conn, at) >= daily:
             return ""  # deferred, not dropped: due items stay due and go out on the next day's first pulse
+        shared = _shared_ledger()
+        try:
+            spent = shared is not None and not shared.admit(shared.WORKSPACE, "hyperactive", at=at, tz=cfg.get("timezone") or None, **_shared_cap())[0]
+        except Exception:
+            spent = False  # a broken ledger never stops a pulse
+        if spent:
+            return ""  # the workspace's shared daily budget is spent (follow-through, heartbeat2 and this pulse add up): deferred, not dropped
         # 1. Tap cards: decisions waiting on the person come first.
         for card in store.open_cards(conn):
             if len(out) >= cap:
@@ -173,6 +210,11 @@ def run(data_dir: Path, at: datetime | None = None) -> str:
             emit("stale", g["id"], f"goal:{g['id']}",
                  f"\"{g['title']}\" hasn't moved in {still}. Still on? Tell me the next step, or that it's done.")
 
+        if out and shared is not None:
+            try:
+                shared.record(shared.WORKSPACE, "hyperactive", at=at, tz=cfg.get("timezone") or None)
+            except Exception:
+                pass  # counted before the commit and never raised: the items must not be marked sent and then lost
         conn.commit()
         return "\n\n".join(out)
     finally:
