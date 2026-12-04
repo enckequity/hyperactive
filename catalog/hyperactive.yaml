@@ -19,6 +19,7 @@ screenshots:
   - https://raw.githubusercontent.com/justin06lee/hyperactive/0755329caa105443faa80475c9c0131766c3db86/docs/media/screens/03-low-stakes-applied.png
   - https://raw.githubusercontent.com/justin06lee/hyperactive/0755329caa105443faa80475c9c0131766c3db86/docs/media/screens/04-money-held.png
   - https://raw.githubusercontent.com/justin06lee/hyperactive/0755329caa105443faa80475c9c0131766c3db86/docs/media/screens/05-why.png
+  - https://raw.githubusercontent.com/justin06lee/hyperactive/0755329caa105443faa80475c9c0131766c3db86/docs/media/screens/06-hands.png
 readme: true
 known_issues:
   - "A Telegram reaction answers the most recently asked card only (Hermes does not pass the delivered message id), and the reaction path has not been tested against a live bot yet."
