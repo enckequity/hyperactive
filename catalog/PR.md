@@ -1,10 +1,10 @@
 <!-- PR text for NousResearch/hermes-agent: update plugin-catalog/hyperactive.yaml to v0.4.0.
-     Title: chore(plugin-catalog): bump hyperactive to 0.4.0 (ab79bbf)
+     Title: chore(plugin-catalog): bump hyperactive to 0.4.0 (3f70a08)
      Before opening: push, catalog/pin.sh <sha>, run scripts/validate_plugin_catalog.py. -->
 
 ## What does this PR do?
 
-Moves the hyperactive pin from 4f5f5f3 (0.3.0) to ab79bbf (0.4.0) and updates the entry's
+Moves the hyperactive pin from 4f5f5f3 (0.3.0) to 3f70a08 (0.4.0) and updates the entry's
 description, capabilities and known issues to match. It replaces #164014, which only moved the pin
 to 0755329.
 
