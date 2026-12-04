@@ -1,10 +1,10 @@
 <!-- PR text for NousResearch/hermes-agent: update plugin-catalog/hyperactive.yaml to v0.4.0.
-     Title: chore(plugin-catalog): bump hyperactive to 0.4.0 (SHORT_SHA)
+     Title: chore(plugin-catalog): bump hyperactive to 0.4.0 (ab79bbf)
      Before opening: push, catalog/pin.sh <sha>, run scripts/validate_plugin_catalog.py. -->
 
 ## What does this PR do?
 
-Moves the hyperactive pin from 4f5f5f3 (0.3.0) to SHORT_SHA (0.4.0) and updates the entry's
+Moves the hyperactive pin from 4f5f5f3 (0.3.0) to ab79bbf (0.4.0) and updates the entry's
 description, capabilities and known issues to match. It replaces #164014, which only moved the pin
 to 0755329.
 
@@ -58,7 +58,7 @@ What changed in the plugin:
 - `python scripts/validate_plugin_catalog.py plugin-catalog/hyperactive.yaml`: OK.
 - `hermes plugins validate plugin --install-deps`: passed on v0.23.6. The floor stays `>=0.21.7`:
   the `approve` directive and the plugin APIs used are present back to v0.21.7.
-- The plugin's tests (TEST_COUNT) pass on v0.23.6. They include SSH against a throwaway sshd on
+- The plugin's tests (74) pass on v0.23.6. They include SSH against a throwaway sshd on
   127.0.0.1 and mouse and keyboard input on a private Xvfb display.
 - The approval path was checked through `tools.calls.handle_function_call`, both direct and through
   Tool Search's `tool_call`: a denied call doesn't run, an approved one does, and both are logged.
