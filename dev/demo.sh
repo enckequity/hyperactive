@@ -42,6 +42,7 @@ phone() {  # print new deliveries; returns 0 if any were printed
   for f in $(ls -tr "$HERMES_HOME"/cron/output/*/*.md 2>/dev/null); do
     grep -qxF "$f" "$SEEN" && continue
     echo "$f" >> "$SEEN"
+    [[ -s "$f" ]] || continue  # an agent-mode job whose script printed nothing: Hermes skipped it and sent nothing
     if grep -q '^\*\*Status:\*\* silent' "$f"; then
       [[ -n "${SHOW_SILENT:-}" ]] && note "$(date +%H:%M) pulse ran: nothing sent (quiet hours, held)"
       continue
