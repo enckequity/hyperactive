@@ -16,12 +16,13 @@ import shlex
 import shutil
 import subprocess
 import sys
+from datetime import timedelta
 from pathlib import Path
 
 from hermes_constants import get_hermes_home
 from plugins.plugin_storage import plugin_data_dir
 
-from . import pulse, store
+from . import hands, hands_tools, jobs, memory, pulse, records, store
 
 logger = logging.getLogger(__name__)
 
@@ -33,7 +34,15 @@ BRIEF_SCRIPT = "hyperactive_brief.py"
 BRIEF_SKILL = f"{PLUGIN}:brief"
 BRIEF_PROMPT = ("Write the user's daily brief from the hyperactive data above, following the "
                 f"{BRIEF_SKILL} skill. Use only that data.")
-PULSE_SETTINGS = ("quiet_hours", "card_timeout", "stale_after", "max_items", "max_messages_per_day")
+WAKE_JOB_NAME = "hyperactive-wake"
+WAKE_SCRIPT = "hyperactive_wake.py"
+WAKE_SKILL = f"{PLUGIN}:wake"
+WAKE_PROMPT = ("Something above needs your attention (hyperactive wake-up). Follow the "
+               f"{WAKE_SKILL} skill: handle each item, then send the user only what they need to know.")
+JOB_NAMES = (PULSE_JOB_NAME, BRIEF_JOB_NAME, WAKE_JOB_NAME)
+SHIMS = ((PULSE_SCRIPT, "pulse"), (BRIEF_SCRIPT, "brief"), (WAKE_SCRIPT, "wake"))
+PULSE_SETTINGS = ("quiet_hours", "card_timeout", "stale_after", "max_items", "max_messages_per_day", "review_at",
+                  "weekly_review_day")
 _HERE = Path(__file__).resolve().parent
 
 _SHIM = '''# Installed by the hyperactive Hermes plugin. Re-created by `hermes hyperactive setup`.
@@ -84,8 +93,20 @@ def _settings(ctx) -> dict:
         "every": ctx.get_config("pulse_every", default="every 5m") or "every 5m",
         "deliver": ctx.get_config("deliver", default="origin") or "origin",
         "brief_at": (ctx.get_config("brief_at", default="08:00") or "").strip(),
+        "local_jobs": _level(ctx.get_config("local_jobs", default="ask")),
         **{k: ctx.get_config(k, default=pulse.DEFAULTS[k]) for k in PULSE_SETTINGS},
     }
+
+
+def _level(value) -> str:
+    """off/ask/on from config. YAML reads a bare `on`/`off` (what `hermes config set ... on` writes)
+    as true/false, so booleans count too. Anything unreadable is `ask`."""
+    if value is True:
+        return "on"
+    if value is False:
+        return "off"
+    text = str(value or "").strip().lower()
+    return text if text in hands.LEVELS else "ask"
 
 
 def _hermes_timezone() -> str:
@@ -108,7 +129,9 @@ def _schedule_key(schedule: str) -> str:
 
 def _job_specs(cfg: dict) -> list[dict]:
     jobs = [{"name": PULSE_JOB_NAME, "schedule": cfg["every"], "script": PULSE_SCRIPT, "no_agent": True,
-             "deliver": cfg["deliver"]}]
+             "deliver": cfg["deliver"]},
+            {"name": WAKE_JOB_NAME, "schedule": cfg["every"], "script": WAKE_SCRIPT, "no_agent": False,
+             "prompt": WAKE_PROMPT, "skills": [WAKE_SKILL], "deliver": cfg["deliver"]}]
     if cfg["brief_at"]:
         m = re.fullmatch(r"(\d{1,2}):(\d{2})", cfg["brief_at"])
         if not m or int(m.group(1)) > 23 or int(m.group(2)) > 59:
@@ -122,7 +145,7 @@ def _job_specs(cfg: dict) -> list[dict]:
 def _write_shims(data_dir: Path) -> None:
     scripts = get_hermes_home() / "scripts"  # the only place Hermes cron runs scripts from
     scripts.mkdir(parents=True, exist_ok=True)
-    for name, mode in ((PULSE_SCRIPT, "pulse"), (BRIEF_SCRIPT, "brief")):
+    for name, mode in SHIMS:
         shim = _SHIM.format(plugin_dir=str(_HERE), mode=mode, data_dir=str(data_dir))
         if not (scripts / name).exists() or (scripts / name).read_text() != shim:
             (scripts / name).write_text(shim)
@@ -175,6 +198,8 @@ def _result(results: dict) -> dict:
     out = dict(results.get(PULSE_JOB_NAME, {}))
     if BRIEF_JOB_NAME in results:
         out["brief"] = results[BRIEF_JOB_NAME]
+    if WAKE_JOB_NAME in results:
+        out["wake"] = results[WAKE_JOB_NAME]
     return out
 
 
@@ -194,7 +219,7 @@ def _cli_jobs() -> dict:
         field = re.match(r"\s+(Name|Schedule|Deliver):\s+(.*\S)", line)
         if job is not None and field:
             job[field.group(1).lower()] = field.group(2)
-            if job.get("name") in (PULSE_JOB_NAME, BRIEF_JOB_NAME) and "deliver" in job:
+            if job.get("name") in JOB_NAMES and "deliver" in job:
                 jobs[job["name"]] = job
     return jobs
 
@@ -232,7 +257,7 @@ def _ensure_jobs_cli(specs: list[dict]) -> dict:
 
 
 def remove_pulse(ctx) -> str:
-    """Remove both cron jobs and shims. The data (goals, history) stays unless deleted by hand."""
+    """Remove the cron jobs and shims. The data (goals, history) stays unless deleted by hand."""
     removed = []
     listed = json.loads(ctx.dispatch_tool("cronjob_manage", {"action": "list"}) or "{}")
     if str(listed.get("error", "")).startswith("Unknown tool"):
@@ -241,10 +266,10 @@ def remove_pulse(ctx) -> str:
                 removed.append(f"cron job {job['name']}")
     else:
         for job in listed.get("jobs", []):
-            if job.get("name") in (PULSE_JOB_NAME, BRIEF_JOB_NAME):
+            if job.get("name") in JOB_NAMES:
                 ctx.dispatch_tool("cronjob_manage", {"action": "remove", "job_id": job.get("job_id")})
                 removed.append(f"cron job {job.get('name')}")
-    for name in (PULSE_SCRIPT, BRIEF_SCRIPT):
+    for name, _mode in SHIMS:
         shim = get_hermes_home() / "scripts" / name
         if shim.exists():
             shim.unlink()
@@ -292,6 +317,9 @@ FOLLOWUP = {
             "text": {"type": "string", "description": "The message, self-contained: it may be read hours later."},
             "when": {"type": "string", "description": "'in 30m', '2h', '1d', or ISO timestamp (local if no zone)."},
             "kind": {"type": "string", "enum": ["followup", "reminder", "nudge"]},
+            "priority": {"type": "string", "enum": list(store.PRIORITIES), "description": (
+                "urgent: goes out even in quiet hours and past the daily cap (only for things that truly can't "
+                "wait); normal (default); fyi: no ping of its own, it rides along in the next brief or review.")},
         },
         "required": ["text", "when"],
     },
@@ -371,7 +399,130 @@ STATUS = {
     "parameters": {"type": "object", "properties": {}},
 }
 
-TOOLS = (GOAL_ADD, FOLLOWUP, CARD, COMMIT, DECIDE, STATUS)
+_GOALS = {"type": "array", "items": {"type": "integer"}, "description": "Goal ids this is about. A memory linked "
+          "to an active goal doesn't fade while the goal lives."}
+
+REMEMBER = {
+    "name": "ha_remember",
+    "description": ("Remember one small fact about the user for the long run: a preference, a habit, context about "
+                    "their life or work, a lesson learned. One claim per call, in plain words ('Prefers calls after "
+                    "4pm', 'Sam is their co-founder'). importance 1-10 sets how slowly it fades when unused: 8-10 for "
+                    "things that shape most conversations, 3-5 for useful details, 1-2 for trivia. The strongest "
+                    "memories are shown to you at the start of conversations. Saying an existing fact again only "
+                    "strengthens it. Don't store secrets (passwords, card numbers)."),
+    "parameters": {"type": "object", "properties": {
+        "text": {"type": "string"}, "kind": {"type": "string", "enum": list(memory.KINDS)},
+        "importance": {"type": "integer", "minimum": 1, "maximum": 10}, "goal_ids": _GOALS,
+        "people": {"type": "array", "items": {"type": "string"}, "description": "Names of people it's about."},
+        "pinned": {"type": "boolean", "description": "Only when the user asks you to always keep it in mind."}},
+        "required": ["text"]},
+}
+
+RECALL = {
+    "name": "ha_recall",
+    "description": ("Search what you remember about the user, before asking them something you may already know or "
+                    "when a topic comes up. Matches words; empty query = strongest memories. Recalling strengthens "
+                    "what it finds. history_of: every version of one memory."),
+    "parameters": {"type": "object", "properties": {
+        "query": {"type": "string"}, "kind": {"type": "string", "enum": list(memory.KINDS)},
+        "limit": {"type": "integer"}, "include_archived": {"type": "boolean"},
+        "history_of": {"type": "integer", "description": "A memory id: show its revisions instead of searching."}}},
+}
+
+REVISE = {
+    "name": "ha_revise",
+    "description": "Correct or update a memory that changed ('moved to Berlin' replaces 'lives in Lisbon'). Writes a "
+                   "new version; the old one is kept as history, out of recall.",
+    "parameters": {"type": "object", "properties": {
+        "memory_id": {"type": "integer"}, "text": {"type": "string"},
+        "importance": {"type": "integer", "minimum": 1, "maximum": 10},
+        "kind": {"type": "string", "enum": list(memory.KINDS)}}, "required": ["memory_id", "text"]},
+}
+
+FORGET = {
+    "name": "ha_forget",
+    "description": "Take a memory out of recall and context (archived with the reason, not erased): when it's wrong, "
+                   "no longer true, or the user asks you to forget it.",
+    "parameters": {"type": "object", "properties": {
+        "memory_id": {"type": "integer"}, "reason": {"type": "string"}}, "required": ["memory_id", "reason"]},
+}
+
+PIN = {
+    "name": "ha_pin",
+    "description": "Pin a memory so it never fades and is always in context (pinned: false to unpin). Keep pins "
+                   "few: the things the user wants you to always keep in mind.",
+    "parameters": {"type": "object", "properties": {
+        "memory_id": {"type": "integer"}, "pinned": {"type": "boolean"}}, "required": ["memory_id"]},
+}
+
+PERSON = {
+    "name": "ha_person",
+    "description": ("The people in the user's life. Upsert by name: relation ('sister', 'investor'), notes "
+                    "(appended), birthday (YYYY-MM-DD or MM-DD), contact_every_days (how often the user wants to be "
+                    "in touch; the brief says when it's overdue), contacted: true when they just talked. "
+                    "With only a name: shows the person. With no name: lists everyone."),
+    "parameters": {"type": "object", "properties": {
+        "name": {"type": "string"}, "relation": {"type": "string"}, "notes": {"type": "string"},
+        "birthday": {"type": "string"}, "contact_every_days": {"type": "integer"}, "contacted": {"type": "boolean"}}},
+}
+
+NOTE = {
+    "name": "ha_note",
+    "description": ("The user's notes: longer things worth keeping (meeting notes, ideas, a list, research). "
+                    "Add: title + body (+ tags, goal_id). Update: note_id + body/append/title/tags/archive. "
+                    "Read: note_id alone. Search: query and/or tag. A short fact about the user belongs in "
+                    "ha_remember instead."),
+    "parameters": {"type": "object", "properties": {
+        "title": {"type": "string"}, "body": {"type": "string"}, "append": {"type": "string"},
+        "tags": {"type": "string", "description": "Comma separated."}, "goal_id": _GOAL_ID,
+        "note_id": {"type": "integer"}, "query": {"type": "string"}, "tag": {"type": "string"},
+        "archive": {"type": "boolean"}}},
+}
+
+TASK = {
+    "name": "ha_task",
+    "description": ("Tasks: concrete next actions under a goal. owner user (the user does it; reminded when due) or "
+                    "assistant (you do it: when it comes due you are woken to work on it, so use this to schedule "
+                    "your own work). Add: title (+ goal_id, due, priority high|normal|low, owner, notes). Update: "
+                    "task_id + status open|waiting|done|dropped, due, priority, notes. List: no title and no "
+                    "task_id (optional owner)."),
+    "parameters": {"type": "object", "properties": {
+        "title": {"type": "string"}, "goal_id": _GOAL_ID, "due": {"type": "string"},
+        "priority": {"type": "string", "enum": list(records.TASK_PRIORITIES)},
+        "owner": {"type": "string", "enum": list(records.OWNERS)}, "notes": {"type": "string"},
+        "task_id": {"type": "integer"}, "status": {"type": "string", "enum": list(records.TASK_STATUSES)}}},
+}
+
+EVENT = {
+    "name": "ha_event",
+    "description": ("The user's own calendar entries (kept here, not synced with any calendar service): a "
+                    "reminder goes out remind_min minutes before (default 30, 0 = none). Add: title + starts "
+                    "('tomorrow 15:00', ISO) (+ ends or minutes, location, notes, goal_id). Cancel: event_id + "
+                    "cancel. List: days (default 7)."),
+    "parameters": {"type": "object", "properties": {
+        "title": {"type": "string"}, "starts": {"type": "string"}, "ends": {"type": "string"},
+        "minutes": {"type": "integer"}, "location": {"type": "string"}, "notes": {"type": "string"},
+        "goal_id": _GOAL_ID, "remind_min": {"type": "integer"}, "event_id": {"type": "integer"},
+        "cancel": {"type": "boolean"}, "days": {"type": "integer"}}},
+}
+
+JOB = {
+    "name": "ha_job",
+    "description": ("Background jobs: long work that outlives this turn (a build, a download, a long script). "
+                    "start: command (+ device to run it on one of the user's computers, else it runs on the "
+                    "machine Hermes runs on; title, cwd, timeout seconds (default 7200), goal_id). It runs detached; "
+                    "when it ends you are woken with the exit code and the log's tail, so don't poll or ask the "
+                    "user to tell you. Also: status/log/cancel with job_id, list. Starting a job needs the user's "
+                    "approval like any device action."),
+    "parameters": {"type": "object", "properties": {
+        "action": {"type": "string", "enum": ["start", "status", "log", "list", "cancel"]},
+        "command": {"type": "string"}, "device": {"type": "string"}, "title": {"type": "string"},
+        "cwd": {"type": "string"}, "timeout": {"type": "integer"}, "goal_id": _GOAL_ID,
+        "job_id": {"type": "integer"}, "bytes": {"type": "integer"}}},
+}
+
+TOOLS = (GOAL_ADD, FOLLOWUP, CARD, COMMIT, DECIDE, STATUS, REMEMBER, RECALL, REVISE, FORGET, PIN, PERSON, NOTE, TASK,
+         EVENT, JOB)
 
 
 def _status_text(conn) -> str:
@@ -391,8 +542,24 @@ def _status_text(conn) -> str:
         lines += ["", "Decisions:"] + [
             f"- #{d['id']} {d['title']}: {d['choice']}" + (f", review {store.local_time(d['review_at'])}" if d["review_at"] else "")
             for d in decisions]
+    open_tasks = records.tasks(conn, limit=15)
+    if open_tasks:
+        lines += ["", "Tasks:"] + [f"- {records.task_line(t)}" for t in open_tasks]
+    at = store.now()
+    cal = records.events_between(conn, at - timedelta(hours=1), at + timedelta(days=7))
+    if cal:
+        lines += ["", "Calendar (7 days):"] + [f"- #{e['id']} {records.event_line(e, at)}" for e in cal]
+    running = jobs.jobs(conn, running_only=True)
+    if running:
+        lines += ["", "Background jobs running:"] + [f"- job {j['id']} {j['title']} on {j['where']}, since "
+                                                     f"{j['started_local']}" for j in running]
+    devs = hands.devices(conn)
+    if devs:
+        lines += ["", "Devices:"] + [f"- {d['name']} ({hands.where(d)}, {d['os'] or 'not checked'}): actions "
+                                     f"{d['level']}, looks {d['read_level']}" for d in devs]
     pend = store.pending_followups(conn)
-    lines += ["", "Scheduled:"] + ([f"- #{f['id']} {f['kind']} {store.local_time(f['due_at'])} (goal #{f['goal_id']}): {f['text']}"
+    lines += ["", "Scheduled:"] + ([f"- #{f['id']} {f['kind']} {store.local_time(f['due_at'])} (goal #{f['goal_id']})"
+                                    + ("" if f["priority"] == "normal" else f" [{f['priority']}]") + f": {f['text']}"
                                     for f in pend] or ["(nothing)"])
     return "\n".join(lines)
 
@@ -405,7 +572,18 @@ def _card_timing(stakes: str, card_timeout: str) -> str:
     return f"re-asked {t} after it is sent, then it waits for the user ({stakes} is never decided for them)"
 
 
-def _make_handlers(ctx):
+def _make_hands(ctx) -> hands_tools.Hands:
+    def local_jobs_level():
+        return _settings(ctx)["local_jobs"] if ctx is not None else "ask"
+    def images():
+        mode = str((ctx.get_config("screenshots", default="image") if ctx is not None else "image") or "image")
+        return mode.strip().lower() != "file"
+    return hands_tools.Hands(_db, _data_dir, local_jobs_level=local_jobs_level, images=images)
+
+
+def _make_handlers(ctx, hands_ctl=None):
+    hands_ctl = hands_ctl or _make_hands(ctx)
+
     def scheduled(row: dict) -> dict:
         row["pulse"] = ensure_pulse(ctx)
         return row
@@ -420,7 +598,7 @@ def _make_handlers(ctx):
 
     def followup(conn, a):
         return scheduled(store.add_followup(conn, a.get("goal_id"), a.get("text", ""), a.get("when", ""),
-                                            a.get("kind", "followup")))
+                                            a.get("kind", "followup"), a.get("priority") or "normal"))
 
     def card(conn, a):
         if a.get("card_id"):
@@ -453,8 +631,85 @@ def _make_handlers(ctx):
     def status(conn, _a):
         return {"status": _status_text(conn)}
 
+    def remember(conn, a):
+        return {"memory": memory.remember(conn, a.get("text", ""), a.get("kind") or "fact",
+                                          a.get("importance") or 5, goal_ids=a.get("goal_ids"),
+                                          people=a.get("people"), pinned=bool(a.get("pinned")))}
+
+    def recall(conn, a):
+        if a.get("history_of"):
+            return {"history": memory.history(conn, a["history_of"])}
+        found = memory.recall(conn, a.get("query", ""), kind=a.get("kind"), limit=a.get("limit") or 8,
+                              include_archived=bool(a.get("include_archived")))
+        return {"memories": found} if found else {"memories": [], "note": "nothing matched"}
+
+    def revise(conn, a):
+        return {"memory": memory.revise(conn, a.get("memory_id", 0), a.get("text", ""),
+                                        importance=a.get("importance"), kind=a.get("kind"))}
+
+    def forget(conn, a):
+        return memory.forget(conn, a.get("memory_id", 0), a.get("reason", ""))
+
+    def pin(conn, a):
+        return {"memory": memory.pin(conn, a.get("memory_id", 0), a.get("pinned", True) is not False)}
+
+    def person(conn, a):
+        if not a.get("name"):
+            return {"people": [{k: p[k] for k in ("name", "relation", "birthday", "contact_every_days")}
+                               for p in records.people(conn)]}
+        fields = {k: a.get(k) for k in ("relation", "notes", "birthday", "contact_every_days")}
+        if any(v not in (None, "") for v in fields.values()) or a.get("contacted"):
+            return {"person": records.upsert_person(conn, a["name"], contacted=bool(a.get("contacted")), **fields)}
+        return {"person": records.person(conn, a["name"])}
+
+    def note(conn, a):
+        if a.get("note_id"):
+            if any(a.get(k) is not None for k in ("title", "body", "append", "tags")) or a.get("archive"):
+                return {"note": records.update_note(conn, a["note_id"], title=a.get("title"), body=a.get("body"),
+                                                    append=a.get("append"), tags=a.get("tags"),
+                                                    archive=bool(a.get("archive")))}
+            return {"note": records.note(conn, a["note_id"])}
+        if a.get("title"):
+            return {"note": records.add_note(conn, a["title"], a.get("body", ""), a.get("tags", ""), a.get("goal_id"))}
+        return {"notes": records.search_notes(conn, a.get("query", ""), a.get("tag", ""))}
+
+    def task(conn, a):
+        if a.get("task_id"):
+            return {"task": records.update_task(conn, a["task_id"], status=a.get("status"), due=a.get("due"),
+                                                priority=a.get("priority"), title=a.get("title"),
+                                                owner=a.get("owner"), notes=a.get("notes"))}
+        if a.get("title"):
+            row = records.add_task(conn, a["title"], goal_id=a.get("goal_id"), due=a.get("due"),
+                                   priority=a.get("priority") or "normal", owner=a.get("owner") or "user",
+                                   notes=a.get("notes") or "")
+            return {"task": scheduled(row) if row["due_at"] else row}
+        return {"tasks": [records.task_line(t) for t in records.tasks(conn, owner=a.get("owner"))]}
+
+    def event(conn, a):
+        if a.get("event_id"):
+            return {"event": records.cancel_event(conn, a["event_id"]) if a.get("cancel")
+                    else records.event(conn, a["event_id"])}
+        if a.get("title"):
+            row = records.add_event(conn, a["title"], a.get("starts", ""), ends=a.get("ends"), minutes=a.get("minutes"),
+                                    location=a.get("location") or "", notes=a.get("notes") or "",
+                                    goal_id=a.get("goal_id"),
+                                    remind_min=30 if a.get("remind_min") is None else a["remind_min"])
+            return {"event": scheduled(row) if row["remind_min"] else row}
+        at = store.now()
+        days = max(1, min(60, int(a.get("days") or 7)))
+        return {"events": [records.event_line(e, at) + f" (#{e['id']})"
+                           for e in records.events_between(conn, at, at + timedelta(days=days))]}
+
+    def job(conn, a):
+        out = hands_ctl.job(conn, a)
+        if (a.get("action") or "start") == "start":
+            out["pulse"] = ensure_pulse(ctx)
+        return out
+
     return {"ha_goal_add": goal_add, "ha_followup": followup, "ha_card": card, "ha_commit": commit,
-            "ha_decide": decide, "ha_status": status}
+            "ha_decide": decide, "ha_status": status, "ha_remember": remember, "ha_recall": recall,
+            "ha_revise": revise, "ha_forget": forget, "ha_pin": pin, "ha_person": person, "ha_note": note,
+            "ha_task": task, "ha_event": event, "ha_job": job}
 
 
 # --- slash + CLI commands ----------------------------------------------------------------------
@@ -467,6 +722,14 @@ USAGE = """/ha                          goals, cards, commitments, schedule
 /ha done <commitment>        close a commitment
 /ha goal <horizon> <title> [--parent N] [--why '...'] [--follow-up 'in 2h']
 /ha followup <goal> <when> <text>
+/ha memory [query] | /ha forget <id> <reason> | /ha pin <id> | /ha unpin <id>
+/ha people | /ha tasks | /ha notes [query] | /ha jobs
+/ha device                     devices and their levels
+/ha device add <name> <user@host[:port]> [--key PATH] [--display :0]
+/ha device check|remove <name>
+/ha device level <name> off|ask|on        actions (shell, input, files, ...)
+/ha device read-level <name> off|ask|on   looks (screenshot, file read/list, clipboard read)
+/ha device log [name]          the audit log of device actions
 /ha setup | /ha uninstall"""
 
 
@@ -517,6 +780,30 @@ def _command(ctx, handlers, raw: str) -> str:
                                                      "parent_id": parent, "follow_up_in": follow, "why": why})
                 msg = f"goal {out['goal_id']}: {' '.join(rest)}"
                 return msg + (f"; check-in at {out['followup']['due_local']}" if follow else "")
+            if cmd == "device":
+                return _device_command(conn, args)
+            if cmd == "memory":
+                found = memory.recall(conn, " ".join(args), limit=15, reinforce=False)
+                return "\n".join(f"#{m['id']} [{m['kind']}, {m['importance']}, strength {m['strength']}] {m['text']}"
+                                 for m in found) or "No memories yet."
+            if cmd == "forget" and len(args) >= 2:
+                return f"memory {memory.forget(conn, int(args[0]), ' '.join(args[1:]))['id']} archived."
+            if cmd in ("pin", "unpin") and args:
+                return f"memory {memory.pin(conn, int(args[0]), cmd == 'pin')['id']} {cmd}ned."
+            if cmd == "people":
+                return "\n".join(f"{p['name']}" + (f" ({p['relation']})" if p["relation"] else "")
+                                 + (f", birthday {p['birthday'].lstrip('-')}" if p["birthday"] else "")
+                                 + (f", every {p['contact_every_days']}d" if p["contact_every_days"] else "")
+                                 for p in records.people(conn)) or "No people yet."
+            if cmd == "tasks":
+                return "\n".join(records.task_line(t) for t in records.tasks(conn, limit=50)) or "No open tasks."
+            if cmd == "notes":
+                return "\n".join(f"#{n['id']} {n['title']} ({n['updated']})" for n in
+                                 records.search_notes(conn, " ".join(args), limit=30)) or "No notes."
+            if cmd == "jobs":
+                return "\n".join(f"job {j['id']} {j['status']}" + (f" (exit {j['exit_code']})" if j["exit_code"] is not None
+                                                                    else "") + f": {j['title']} on {j['where']}"
+                                 for j in jobs.jobs(conn, limit=20)) or "No background jobs."
             if cmd == "followup" and len(args) >= 3:
                 f = handlers["ha_followup"](conn, {"goal_id": int(args[0]), "when": args[1], "text": " ".join(args[2:])})
                 return f"follow-up {f['id']} at {f['due_local']}"
@@ -527,11 +814,95 @@ def _command(ctx, handlers, raw: str) -> str:
     return USAGE
 
 
+def _device_command(conn, args: list[str]) -> str:
+    """/ha device ...: typed by the user, so it may change levels (no tool can)."""
+    sub, rest = (args[0], args[1:]) if args else ("list", [])
+    if sub == "list":
+        devs = hands.devices(conn)
+        return "\n".join(f"{d['name']}: {hands.where(d)}, {(d['info'] or {}).get('version') or d['os'] or 'not checked'}"
+                         f"; actions {d['level']}, looks {d['read_level']}" for d in devs) or (
+            "No devices. Add one: /ha device add laptop me@laptop.local")
+    if sub == "add" and len(rest) >= 2:
+        key = disp = None
+        if "--key" in rest:
+            i = rest.index("--key"); key = rest[i + 1]; del rest[i:i + 2]
+        if "--display" in rest:
+            i = rest.index("--display"); disp = rest[i + 1]; del rest[i:i + 2]
+        d = hands.add_device(conn, rest[0], rest[1], identity_file=key, display=disp)
+        return f"added {d['name']}.\n" + _check_text(hands.check(conn, hands.SSHRunner(), d["name"]))
+    if sub == "check" and rest:
+        return _check_text(hands.check(conn, hands.SSHRunner(), rest[0]))
+    if sub == "remove" and rest:
+        return f"removed {hands.remove_device(conn, rest[0])['removed']}."
+    if sub in ("level", "read-level") and len(rest) == 2:
+        read = sub == "read-level"
+        if rest[1] == "on" and not _confirm_on(rest[0], read):
+            return "Not changed: setting a level to on from the command line needs a terminal to confirm in."
+        d = hands.set_level(conn, rest[0], rest[1], read=read)
+        return f"{d['name']}: actions {d['level']}, looks {d['read_level']}."
+    if sub == "log":
+        rows = hands.recent_actions(conn, rest[0] if rest else None, 25)
+        def outcome(r) -> str:
+            if r["decision"] == "not approved":
+                return " (not run)"
+            if r["ok"] is None:
+                return " (not run: denied or unanswered)" if r["decision"] == "asked" else ""
+            return ", ok" if r["ok"] else f", failed: {(r['result'] or '').splitlines()[0][:80] if r['result'] else ''}"
+        return "\n".join(f"{store.local_time(r['at'])} {r['device']}: {r['summary']} -> {r['decision']}{outcome(r)}"
+                         for r in reversed(rows)) or "No device actions yet."
+    return USAGE
+
+
+def _confirm_on(name: str, read: bool) -> bool:
+    """`hermes hyperactive device level X on` from a shell: only with a person at a terminal, so the
+    model can't raise its own permissions through Hermes's terminal tool. /ha in chat is the user."""
+    if not _IN_CLI:
+        return True
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        return False
+    what = "screenshots, file reads and clipboard reads" if read else "shell, input, files and every other action"
+    answer = input(f"Let hyperactive run {what} on {name} without asking each time? Type yes: ")
+    return answer.strip().lower() == "yes"
+
+
+_IN_CLI = False
+
+
+def _check_text(r: dict) -> str:
+    if not r.get("reachable"):
+        return f"{r['device']}: not reachable. {r['problem']}"
+    lines = [f"{r['device']}: {r['os']} ({r['user']}@{r['host']}), reached in {r['ms']} ms",
+             f"can: {', '.join(r['can'])}" + (f"; cannot: {', '.join(r['cannot'])}" if r["cannot"] else ""),
+             f"levels: actions {r['level']}, looks {r['read_level']}"]
+    lines += [f"- {m}" for m in r["missing"]]
+    return "\n".join(lines)
+
+
+def _cli_handler(command):
+    def handle(args):
+        global _IN_CLI
+        _IN_CLI = True
+        print(command(shlex.join(getattr(args, "words", []) or [])))
+    return handle
+
+
 def _setup_cli(subparser):
     subparser.add_argument("words", nargs=argparse.REMAINDER, help="same grammar as the /ha slash command")
 
 
 # --- prompt context ----------------------------------------------------------------------------
+
+GUIDE = """## hyperactive: how to work with this user
+You are their chief of staff, not a chatbot waiting for prompts. Think with them: say plainly when a plan looks weak, \
+and don't cheer. Tie what you do to one of their goals below; record goals ('X by <day>' is a week goal, ha_goal_add \
+with follow_up_in), promises with other people (ha_commit), real decisions (ha_decide with a review date), next \
+actions (ha_task) and lasting facts about them (ha_remember). Schedule your own check-ins (ha_followup) instead of \
+waiting or asking 'want a reminder?'; one per thing. Long work goes in ha_job, which wakes you when it ends: never \
+poll. Small reversible calls: decide, or send a tap card (ha_card) with your recommendation. Anything that spends \
+money, is seen by others or can't be undone: ask, always. Messages are read on a phone: short, one point, no \
+preamble. Respect their attention: urgent only when it truly can't wait, fyi for things that can ride along in the \
+next brief. Skill hyperactive:proactive has the details; hyperactive:hands covers their computers."""
+
 
 def _system_prompt_section(_info) -> str:
     try:
@@ -539,19 +910,20 @@ def _system_prompt_section(_info) -> str:
         try:
             tree = store.render_tree(conn, max_lines=25)
             pend = store.pending_followups(conn)[:10]
+            devs = hands.devices(conn)
         finally:
             conn.close()
     except Exception:
         return ""
-    return ("## hyperactive: the user's objective tree\n"
-            "You are proactive. Tie what you do to one of these goals. Record goals, including 'X by <day>' "
-            "(ha_goal_add with follow_up_in), promises to or from other people (ha_commit) and decisions "
-            "(ha_decide); schedule check-ins yourself (ha_followup) and ask quick calls as tap cards "
-            "(ha_card) instead of waiting to be asked. One check-in per thing unless the user asks for more.\n"
-            + tree
+    dev_lines = "".join(
+        f"\n- {d['name']} ({(d['info'] or {}).get('version') or d['os'] or 'not checked yet'}): actions {d['level']}, "
+        f"looks {d['read_level']}" for d in devs)
+    return (GUIDE + "\n\nThe user's objective tree (life > year > quarter > week):\n" + tree
             + ("\nScheduled (follow-up ids, for card actions):\n" + "\n".join(
                 f"- follow-up {f['id']} {store.local_time(f['due_at'])} (goal #{f['goal_id']}): {f['text'][:80]}"
-                for f in pend) if pend else ""))
+                for f in pend) if pend else "")
+            + (f"\nTheir computers (ha_device_* tools; 'ask' means each action waits for their approval):{dev_lines}"
+               if devs else ""))
 
 
 def _attention_lines(conn, at) -> list[str]:
@@ -577,7 +949,26 @@ def _approval_waiting() -> bool:
         return False  # outside Hermes, or no approval layer: nothing can be waiting
 
 
-def pre_llm_call(user_message="", **_kw):
+_MEMORY_SHOWN: dict[str, str] = {}
+
+
+def _memory_note(conn, session_id: str, first: bool) -> str | None:
+    """The strongest memories, shown at a session's first turn and again whenever that set changes."""
+    lines = memory.context_lines(conn)
+    if not lines:
+        return None
+    digest = "\n".join(lines)
+    key = session_id or "default"
+    if not first and _MEMORY_SHOWN.get(key) == digest:
+        return None
+    if len(_MEMORY_SHOWN) > 500:
+        _MEMORY_SHOWN.clear()
+    _MEMORY_SHOWN[key] = digest
+    return ("What you remember about the user (strongest first; ha_recall for more, ha_revise if something "
+            "changed):\n" + digest)
+
+
+def pre_llm_call(user_message="", session_id="", is_first_turn=False, **_kw):
     """Before each turn: (1) if the user's whole message is one option of the only card awaiting an
     answer ("skip"), or names a card and an option ("2 skip"), answer it here, deterministically;
     (2) inject what needs attention, a few lines max."""
@@ -602,11 +993,14 @@ def pre_llm_call(user_message="", **_kw):
                                  + (f" and done: {r['result']}" if r["result"] else "")
                                  + ". Confirm in one short line.")
             lines = _attention_lines(conn, at)
+            remembered = _memory_note(conn, session_id, bool(is_first_turn))
         finally:
             conn.close()
     except Exception:
         logger.exception("hyperactive pre_llm_call failed")
         return None
+    if remembered:
+        notes.insert(0, remembered)
     if lines:
         notes.append("Needs the user's attention (bring up only if relevant; answer cards with ha_card, "
                      "close commitments with ha_commit):\n" + "\n".join(lines))
@@ -655,9 +1049,14 @@ def on_platform_event(platform="", event_type="", payload=None, **_kw):
 
 def register(ctx):
     store.set_timezone(_hermes_timezone())
-    handlers = _make_handlers(ctx)
+    hands_ctl = _make_hands(ctx)
+    handlers = _make_handlers(ctx, hands_ctl)
     for schema in TOOLS:
         ctx.register_tool(name=schema["name"], toolset=PLUGIN, schema=schema, handler=_tool(handlers[schema["name"]]))
+    for schema in hands_tools.SCHEMAS:
+        ctx.register_tool(name=schema["name"], toolset=PLUGIN, schema=schema, handler=hands_ctl.handler(schema["name"]))
+    ctx.register_hook("pre_tool_call", hands_ctl.pre_tool_call)
+    ctx.register_hook("post_tool_call", hands_ctl.post_tool_call)
 
     def command(raw):
         return _command(ctx, handlers, raw)
@@ -666,7 +1065,7 @@ def register(ctx):
                          args_hint="[answer|why|brief|decision|done|goal|followup|setup]")
     ctx.register_cli_command(name=PLUGIN, help="hyperactive goals, cards and proactive follow-ups",
                              setup_fn=_setup_cli,
-                             handler_fn=lambda args: print(command(shlex.join(getattr(args, "words", []) or []))))
+                             handler_fn=_cli_handler(command))
 
     ctx.register_system_prompt_section("hyperactive.goals", _system_prompt_section, max_chars=4000)
     ctx.register_hook("pre_llm_call", pre_llm_call)

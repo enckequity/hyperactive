@@ -1,6 +1,8 @@
 """register() against a real Hermes PluginManager (pattern: hermes-agent
 tests/hermes_cli/test_plugin_api_compat.py). Skipped when Hermes isn't importable."""
 
+import json
+import os
 import shutil
 from pathlib import Path
 
@@ -131,12 +133,15 @@ def test_job_specs_pulse_and_brief():
     sys.modules[spec.name] = mod
     spec.loader.exec_module(mod)
     cfg = {"every": "every 5 minutes", "deliver": "telegram", "brief_at": "07:30"}
-    pulse_job, brief_job = mod._job_specs(cfg)
+    pulse_job, wake_job, brief_job = mod._job_specs(cfg)
     assert pulse_job["no_agent"] is True and pulse_job["script"] == "hyperactive_pulse.py"
+    assert wake_job == {"name": "hyperactive-wake", "schedule": "every 5 minutes", "script": "hyperactive_wake.py",
+                        "no_agent": False, "prompt": mod.WAKE_PROMPT, "skills": ["hyperactive:wake"],
+                        "deliver": "telegram"}
     assert brief_job == {"name": "hyperactive-brief", "schedule": "30 7 * * *", "script": "hyperactive_brief.py",
                          "no_agent": False, "prompt": mod.BRIEF_PROMPT, "skills": ["hyperactive:brief"],
                          "deliver": "telegram"}
-    assert len(mod._job_specs({**cfg, "brief_at": ""})) == 1
+    assert [j["name"] for j in mod._job_specs({**cfg, "brief_at": ""})] == ["hyperactive-pulse", "hyperactive-wake"]
     with pytest.raises(ValueError):
         mod._job_specs({**cfg, "brief_at": "7.30am"})
     assert mod._schedule_key("every 5 minutes") == mod._schedule_key("every 5m")
@@ -149,3 +154,128 @@ def test_card_result_states_the_configured_timing(loaded):
     assert "re-asked 1m" in low and "applied" in low
     money = plugin.module._card_timing("money", "")
     assert "re-asked 1h" in money and "never decided" in money and "applied" not in money
+
+
+# --- v2 -----------------------------------------------------------------------------------------
+
+def test_memories_reach_the_turn_and_refresh_when_they_change(loaded):
+    manager, plugin = loaded
+    mod = plugin.module
+    conn = mod._db()
+    try:
+        mod.memory.remember(conn, "Prefers short answers", "preference", 8)
+    finally:
+        conn.close()
+    hook = dict(conversation_history=[], model="m", platform="cli")
+    [ctx] = [r for r in manager.invoke_hook("pre_llm_call", user_message="hi", session_id="a", is_first_turn=True,
+                                            **hook) if r]
+    assert "What you remember about the user" in ctx["context"] and "Prefers short answers" in ctx["context"]
+    later = [r for r in manager.invoke_hook("pre_llm_call", user_message="and?", session_id="a",
+                                            is_first_turn=False, **hook) if r]
+    assert later == []  # same set: not repeated every turn
+    out = json.loads(manager._plugins["hyperactive"].module._tool(
+        mod._make_handlers(None)["ha_remember"])({"text": "Sister is called Ana", "importance": 7}))
+    assert out["success"]
+    [ctx] = [r for r in manager.invoke_hook("pre_llm_call", user_message="ok", session_id="a", is_first_turn=False,
+                                            **hook) if r]
+    assert "Sister is called Ana" in ctx["context"]
+
+
+def test_hands_hook_runs_through_hermes(loaded):
+    manager, plugin = loaded
+    mod = plugin.module
+    conn = mod._db()
+    try:
+        mod.hands.add_device(conn, "laptop", "sam@laptop.local")
+    finally:
+        conn.close()
+    [d] = [r for r in manager.invoke_hook("pre_tool_call", tool_name="ha_device_shell",
+                                          args={"device": "laptop", "command": "uptime"}, task_id="t") if r]
+    assert d == {"action": "approve", "message": "hyperactive wants to run `uptime` on laptop",
+                 "rule_key": d["rule_key"]}
+    assert [r for r in manager.invoke_hook("pre_tool_call", tool_name="terminal", args={"command": "ls"},
+                                           task_id="t") if r] == []
+    manager.invoke_hook("post_tool_call", tool_name="ha_device_shell", args={"device": "laptop", "command": "uptime"},
+                        result="{}", task_id="t", status="blocked", error_message="BLOCKED")
+    conn = mod._db()
+    try:
+        assert mod.hands.recent_actions(conn, "laptop")[0]["decision"] == "not approved"
+    finally:
+        conn.close()
+
+
+def test_device_levels_only_from_the_user(loaded, monkeypatch):
+    _manager, plugin = loaded
+    mod = plugin.module
+    run = lambda line: mod._command(None, mod._make_handlers(None), line)  # noqa: E731
+    conn = mod._db()
+    try:
+        mod.hands.add_device(conn, "laptop", "sam@laptop.local")
+    finally:
+        conn.close()
+    assert "actions ask, looks ask" in run("device")
+    assert run("device level laptop on") == "laptop: actions on, looks ask."  # /ha in chat: the user typed it
+    monkeypatch.setattr(mod, "_IN_CLI", True)  # `hermes hyperactive ...` with no terminal (e.g. the model's shell)
+    assert run("device read-level laptop on").startswith("Not changed")
+    assert run("device level laptop off") == "laptop: actions off, looks ask."  # lowering is always fine
+    assert "-> refused (off)" not in run("device log")
+    assert not any(t["name"].startswith("ha_device_level") for t in mod.hands_tools.SCHEMAS)
+
+
+def test_setup_creates_three_jobs_and_shims(loaded):
+    _manager, plugin = loaded
+    mod = plugin.module
+    calls = []
+
+    class Ctx:
+        def get_config(self, key, default=None):
+            return {"deliver": "local"}.get(key, default)
+
+        def dispatch_tool(self, name, args):
+            calls.append(args)
+            if args["action"] == "list":
+                return json.dumps({"jobs": []})
+            return json.dumps({"success": True, "job_id": f"j{len(calls)}"})
+
+    out = mod.ensure_pulse(Ctx())
+    made = [c for c in calls if c["action"] == "create"]
+    assert [c["name"] for c in made] == ["hyperactive-pulse", "hyperactive-wake", "hyperactive-brief"]
+    wake = made[1]
+    assert wake["no_agent"] is False and wake["skills"] == ["hyperactive:wake"] and wake["schedule"] == "every 5m"
+    scripts = Path(os.environ["HERMES_HOME"]) / "scripts"
+    assert sorted(p.name for p in scripts.iterdir()) == ["hyperactive_brief.py", "hyperactive_pulse.py",
+                                                       "hyperactive_wake.py"]
+    assert "'wake'" in (scripts / "hyperactive_wake.py").read_text()
+    assert out["wake"]["created"] and out["brief"]["created"]
+    saved = json.loads((mod._data_dir() / "pulse.json").read_text())
+    assert saved["review_at"] == "21:00" and saved["weekly_review_day"] == "sun"
+
+
+def test_system_prompt_has_the_guide_and_devices(loaded):
+    _manager, plugin = loaded
+    mod = plugin.module
+    conn = mod._db()
+    try:
+        mod.hands.add_device(conn, "tower", "sam@tower")
+    finally:
+        conn.close()
+    text = mod._system_prompt_section(None)
+    assert text.startswith("## hyperactive: how to work with this user")
+    assert "- tower (not checked yet): actions ask, looks ask" in text
+    assert len(text) < 4000
+
+
+def test_no_reference_product_names_or_personal_data_in_the_plugin():
+    banned = ("mid" + "na", "jet" + "son", "just" + "in06", "huiyun")
+    for path in PLUGIN.rglob("*"):
+        if path.is_file() and path.suffix in (".py", ".md", ".yaml"):
+            text = path.read_text().lower()
+            assert not any(b in text for b in banned), path
+
+
+def test_level_settings_accept_yaml_booleans(loaded):
+    # `hermes config set plugins.entries.hyperactive.settings.local_jobs on` stores YAML true.
+    _manager, plugin = loaded
+    level = plugin.module._level
+    assert [level(v) for v in (True, False, "on", " Ask ", "OFF", None, "yes", 3)] == \
+        ["on", "off", "on", "ask", "off", "ask", "ask", "ask"]
