@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The 3 demo moments from DESIGN.md, end to end on the ISOLATED scratch Hermes with the stub model
+# The demo moments from DESIGN.md (3 from v1, 2 from v2), end to end on the ISOLATED scratch Hermes with the stub model
 # and 1-minute timings (pulse every 1m, card timeout 1m). Prints what the user's phone would show.
 # Takes about 10 minutes of real time. Wipes only the scratch plugin's data.
 #
@@ -129,6 +129,47 @@ wait_phone 180 || true   # gym applied, domain held
 say "The user answers the money card with a plain reply"
 chat "${DEMO_ANSWER:-$([[ -n "$REAL" ]] && echo yes || echo pay)}"
 wait_phone 180 || true   # the reminder the 'pay' action scheduled
+
+# --- 4. It remembers, and works in the background -------------------------------------------
+say "4. It remembers, and runs long work in the background"
+set_cfg local_jobs on   # demo only: jobs on this machine without a per-job approval prompt
+hermes hyperactive setup >/dev/null
+if [[ -n "$REAL" ]]; then
+  chat "Remember that I prefer messages before 9pm. Then run this in the background and tell me when it's done: sleep 20; echo 'site build: 42 pages'"
+else
+  chat 'tool: ha_remember {"text": "Prefers messages before 9pm", "kind": "preference", "importance": 7}' quiet
+  you "Remember that I prefer messages before 9pm."
+  hermes hyperactive memory | sed 's/^/  hermes  > remembered /'
+  chat 'tool: ha_job {"action": "start", "command": "sleep 20; echo site build: 42 pages", "title": "Build the site"}'
+fi
+note "the pulse notices the job ended; the wake job hands its exit code and log to the model:"
+wait_phone 240 || true
+set_cfg local_jobs ask
+
+# --- 5. It has hands (a throwaway sshd on 127.0.0.1 stands in for the user's laptop) ---------
+SSHD=$(command -v sshd || echo /usr/sbin/sshd)
+if [[ -x "$SSHD" ]]; then
+  say "5. It has hands: another computer over SSH, with the user's approval"
+  K="$(mktemp -d)"; PORT=$((20000 + RANDOM % 20000))
+  ssh-keygen -q -t ed25519 -N '' -f "$K/host"; ssh-keygen -q -t ed25519 -N '' -f "$K/client"; cp "$K/client.pub" "$K/auth"
+  printf 'Port %s\nListenAddress 127.0.0.1\nHostKey %s/host\nAuthorizedKeysFile %s/auth\nPasswordAuthentication no\nUsePAM no\nStrictModes no\nPidFile %s/pid\n' \
+    "$PORT" "$K" "$K" "$K" > "$K/cfg"
+  "$SSHD" -f "$K/cfg" -E "$K/log"; sleep 0.5
+  echo "[127.0.0.1]:$PORT $(cut -d' ' -f1,2 "$K/host.pub")" > "$K/known"
+  export HYPERACTIVE_SSH_OPTS="-o UserKnownHostsFile=$K/known -i $K/client -o IdentitiesOnly=yes"
+  hermes hyperactive device remove laptop >/dev/null 2>&1 || true
+  note "the user registers a machine (nothing is installed on it):"
+  hermes hyperactive device add laptop "$USER@127.0.0.1:$PORT" | sed 's/^/    /'
+  note "level ask, and nobody at a terminal to approve: Hermes refuses the action"
+  chat 'tool: ha_device_shell {"device": "laptop", "command": "uname -sr"}'
+  note "the user raises the level (at a terminal, it asks them to type yes):"
+  script -qc "hermes hyperactive device level laptop on" /dev/null <<< yes | tail -1 | sed 's/^/    /'
+  chat 'tool: ha_device_shell {"device": "laptop", "command": "uname -sr"}'
+  note "every action is in the audit log:"
+  hermes hyperactive device log laptop | sed 's/^/    /'
+  hermes hyperactive device remove laptop >/dev/null
+  kill "$(cat "$K/pid")" 2>/dev/null || true; rm -rf "$K"
+fi
 
 say "/ha why: every message traces to a goal"
 hermes hyperactive why | sed 's/^/    /'

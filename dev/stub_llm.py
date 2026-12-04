@@ -6,6 +6,7 @@ OpenAI-compatible /v1/chat/completions on 127.0.0.1. It is NOT a model: it patte
   - lines "tool: <name> <json args>"            -> calls those tools (dev-only, for seeding demos
                                                    through the real tool path)
   - a [hyperactive] note saying a card was answered -> confirms it in one line
+  - a hyperactive wake-up (a background job ended) -> one line with its result, else [SILENT]
   - after tool results                          -> a short reply built from the result
   - anything else                               -> echoes whether the hyperactive section is present
 Usage: python dev/stub_llm.py [port]   (default 18766)
@@ -51,6 +52,12 @@ def _reply_to_tool(messages: list) -> str:
                 pass
     if not isinstance(result, dict) or not result.get("success", True):
         return f"That didn't work: {(result or {}).get('error', raw[:200])}"
+    if "stdout" in result:
+        return f"Ran it on {result.get('device')}: {result['stdout'].strip().splitlines()[0] if result['stdout'].strip() else '(no output)'}"
+    if "job" in result and isinstance(result["job"], dict):
+        return f"Started job {result['job']['id']} on {result['job']['where']}. I'll tell you when it ends."
+    if "memory" in result and isinstance(result["memory"], dict):
+        return f"Noted: {result['memory']['text']}"
     if "goal_id" in result and "followup" in result:
         under = result.get("filed_under") or []
         where = f"Filed under \"{under[-1]}\"." if under else "Noted."
@@ -65,6 +72,18 @@ def decide(messages: list, tools: list) -> dict:
         return {"role": "assistant", "content": _reply_to_tool(messages)}
     user = _text(messages[-1].get("content"))
     system = " ".join(_text(x.get("content")) for x in messages if x.get("role") == "system")
+
+    everything = " ".join(_text(x.get("content")) for x in messages)
+    if "hyperactive wake-up" in everything:
+        job = re.search(r'- job \d+ "([^"]*)" on [^:]+: (\w+), exit (\S+)', everything)
+        if not job:
+            return {"role": "assistant", "content": "[SILENT]"}
+        title, status, code = job.groups()
+        section = everything.split("log tail:", 1)[-1].split("\n\n")[0]
+        tail = [x.strip() for x in section.splitlines() if x.strip()]
+        last = f"Last line: {tail[-1]}" if tail else ""
+        verb = "finished" if status == "done" else status
+        return {"role": "assistant", "content": f"\"{title}\" {verb} (exit {code}). {last}".strip()}
 
     answered = re.search(r'answers card (\d+) \("([^"]*)"\): ([^.]+)\. It is recorded(?: and done: ([^\n]*?))?\. Confirm', user)
     if answered:
