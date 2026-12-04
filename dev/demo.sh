@@ -163,14 +163,18 @@ if [[ -x "$SSHD" ]]; then
   "$SSHD" -f "$K/cfg" -E "$K/log"; sleep 0.5
   echo "[127.0.0.1]:$PORT $(cut -d' ' -f1,2 "$K/host.pub")" > "$K/known"
   export HYPERACTIVE_SSH_OPTS="-o UserKnownHostsFile=$K/known -i $K/client -o IdentitiesOnly=yes"
+  ask_kernel() {
+    if [[ -n "$REAL" ]]; then chat "What kernel is my laptop running? Check it."
+    else chat 'tool: ha_device_shell {"device": "laptop", "command": "uname -sr"}'; fi
+  }
   hermes hyperactive device remove laptop >/dev/null 2>&1 || true
   note "the user registers a machine (nothing is installed on it):"
   hermes hyperactive device add laptop "$USER@127.0.0.1:$PORT" | sed 's/^/    /'
   note "level ask, and nobody at a terminal to approve: Hermes refuses the action"
-  chat "${REAL:+What kernel is my laptop running? Check it.}${REAL:-tool: ha_device_shell {\"device\": \"laptop\", \"command\": \"uname -sr\"}}"
+  ask_kernel
   note "the user raises the level (at a terminal, it asks them to type yes):"
   script -qc "hermes hyperactive device level laptop on" /dev/null <<< yes | tail -1 | sed 's/^/    /'
-  chat "${REAL:+What kernel is my laptop running? Check it.}${REAL:-tool: ha_device_shell {\"device\": \"laptop\", \"command\": \"uname -sr\"}}"
+  ask_kernel
   note "every action is in the audit log:"
   hermes hyperactive device log laptop | sed 's/^/    /'
   hermes hyperactive device remove laptop >/dev/null
