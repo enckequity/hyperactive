@@ -58,6 +58,7 @@ config_schema:
   brief_at: {type: str, default: "08:00", description: "Local time of the daily brief, an agent-mode cron job (one model call a day, skipped when there is nothing to brief). Empty turns it off."}
   review_at: {type: str, default: "21:00", description: "Local time of the evening review (weekly review on weekly_review_day), run by the wake job. Empty turns reviews off."}
   weekly_review_day: {type: str, default: "sun", description: "Day of the weekly review (mon..sun); empty = evening reviews only."}
+  screenshots: {type: str, default: "image", description: "How device screenshots reach the model: image (in the tool result) or file (saved; for models that can't take images, look with the vision tool)."}
   local_jobs: {type: str, default: "ask", description: "Background jobs on the machine Hermes runs on: off, ask (approve each) or on."}
   max_messages_per_day: {type: int, default: 4, description: "Most proactive messages (pulse runs that said something) per local day; 0 turns the cap off. Items past it stay due and go out the next day. Urgent follow-ups ignore it."}
   max_items: {type: int, default: 5, description: "Most items in one proactive message; the rest wait for the next pulse."}

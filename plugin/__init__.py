@@ -575,7 +575,10 @@ def _card_timing(stakes: str, card_timeout: str) -> str:
 def _make_hands(ctx) -> hands_tools.Hands:
     def local_jobs_level():
         return _settings(ctx)["local_jobs"] if ctx is not None else "ask"
-    return hands_tools.Hands(_db, _data_dir, local_jobs_level=local_jobs_level)
+    def images():
+        mode = str((ctx.get_config("screenshots", default="image") if ctx is not None else "image") or "image")
+        return mode.strip().lower() != "file"
+    return hands_tools.Hands(_db, _data_dir, local_jobs_level=local_jobs_level, images=images)
 
 
 def _make_handlers(ctx, hands_ctl=None):

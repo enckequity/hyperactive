@@ -177,33 +177,39 @@ def _key(tool: str, args: dict) -> str:
 
 
 class Gate:
-    """Remembers which calls passed the pre_tool_call hook, so the handler can tell."""
+    """Remembers which calls passed the pre_tool_call hook, so the handler can tell. Identical calls
+    (two same clicks in one turn) queue up, one entry each."""
 
     TTL = 1800
 
     def __init__(self):
         self._lock = threading.Lock()
-        self._seen: dict[str, tuple[float, int, str]] = {}
+        self._seen: dict[str, list[tuple[float, int, str]]] = {}
 
     def note(self, tool: str, args: dict, audit_id: int, decision: str) -> None:
         with self._lock:
             now = time.monotonic()
-            self._seen = {k: v for k, v in self._seen.items() if now - v[0] < self.TTL}
-            self._seen[_key(tool, args)] = (now, audit_id, decision)
+            self._seen = {k: [e for e in v if now - e[0] < self.TTL] for k, v in self._seen.items()}
+            self._seen = {k: v for k, v in self._seen.items() if v}
+            self._seen.setdefault(_key(tool, args), []).append((now, audit_id, decision))
 
     def take(self, tool: str, args: dict) -> tuple[int, str] | None:
         with self._lock:
-            hit = self._seen.pop(_key(tool, args), None)
-        return (hit[1], hit[2]) if hit else None
+            queue = self._seen.get(_key(tool, args))
+            if not queue:
+                return None
+            hit = queue.pop(0)
+        return hit[1], hit[2]
 
 
 class Hands:
-    def __init__(self, db, data_dir, runner=None, local_jobs_level=lambda: "ask"):
+    def __init__(self, db, data_dir, runner=None, local_jobs_level=lambda: "ask", images=lambda: True):
         self.db = db                    # () -> sqlite connection
         self.data_dir = data_dir        # () -> Path
         self.runner = runner or hands.SSHRunner()
         self.gate = Gate()
         self.local_jobs_level = local_jobs_level
+        self.images = images            # () -> bool: return screenshots as images (else as a saved file)
 
     # --- the gate --------------------------------------------------------------------------
 
@@ -409,10 +415,11 @@ class Hands:
         text = (f"{lead}{d['name']} screenshot, {shot['width']}x{shot['height']} px"
                 + (f", pointer at {shot['pointer'][0]},{shot['pointer'][1]}" if shot["pointer"] else "")
                 + f". Coordinates for click/drag are in these pixels. Saved at {path}.")
-        if not _native_images():
+        if not self.images():
             return {"device": d["name"], "screenshot": str(path), "width": shot["width"], "height": shot["height"],
-                    "pointer": shot["pointer"], "note": text + " This model can't take images in tool results: "
-                                                              "look at it with the vision tool (vision_analyze)."}
+                    "pointer": shot["pointer"], "note": text + " Screenshots are set to come back as files "
+                                                              "(setting screenshots: file): look at it with the "
+                                                              "vision tool (vision_analyze)."}
         return {"_multimodal": True, "text_summary": text,
                 "content": [{"type": "text", "text": text},
                             {"type": "image_url", "image_url": {
@@ -529,15 +536,6 @@ class Hands:
 def _job_view(j: dict) -> dict:
     keys = ("id", "title", "where", "status", "exit_code", "started_local", "timeout_s")
     return {k: j[k] for k in keys} | ({"tail": j["tail"][-800:]} if j["status"] != "running" and j["tail"] else {})
-
-
-def _native_images() -> bool:
-    """Whether the main model takes images in tool results (Hermes's own check); True if unknown."""
-    try:
-        from tools.computer_use.tool import _should_route_through_aux_vision
-        return not _should_route_through_aux_vision()
-    except Exception:
-        return True
 
 
 def _brief_result(out) -> str:

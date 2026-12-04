@@ -400,7 +400,6 @@ def test_real_gui_over_ssh(real, xvfb, tmp_path):
                             env={**os.environ, "DISPLAY": xvfb})
     time.sleep(1.5)
     try:
-        hands_tools._native_images = lambda: True
         shot = call(real, "ha_device_screenshot")
         assert shot["_multimodal"] and "1568x980 px" in shot["text_summary"]
         assert call(real, "ha_device_click", x=300, y=200)["done"]
@@ -420,3 +419,25 @@ def test_real_gui_over_ssh(real, xvfb, tmp_path):
         assert pos.startswith("x:960 y:600")  # screenshot pixels scaled back to the 1920x1200 screen
     finally:
         term.terminate()
+
+
+def test_screenshots_can_come_back_as_files(tmp_path):
+    pytest.importorskip("PIL")
+    path = tmp_path / "hyperactive.db"
+    conn = store.connect(path)
+    d = _mac(conn)
+    h = hands_tools.Hands(lambda: store.connect(path), lambda: tmp_path, runner=FakeRunner(), images=lambda: False)
+    shot = hands.read_shot(conn, d, b"HA_META pos=1,1 points=800x600\n" + base64.b64encode(_png(800, 600)))
+    out = h._image(d, shot)
+    assert "_multimodal" not in out and Path(out["screenshot"]).read_bytes()[:4] == b"\x89PNG"
+    assert "vision_analyze" in out["note"]
+    assert hands_tools.Hands(lambda: None, lambda: tmp_path)._image(d, shot)["_multimodal"]
+
+
+def test_identical_calls_each_need_their_own_pass(ctl):
+    args = {"device": "tower", "x": 5, "y": 5}
+    for _ in range(2):
+        assert ctl.pre_tool_call(tool_name="ha_device_click", args=args)["action"] == "approve"
+    assert json.loads(ctl.handler("ha_device_click")(args))["success"]
+    assert json.loads(ctl.handler("ha_device_click")(args))["success"]
+    assert not json.loads(ctl.handler("ha_device_click")(args))["success"]  # a third, unapproved

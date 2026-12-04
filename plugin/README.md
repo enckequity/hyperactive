@@ -173,6 +173,7 @@ prompt. The model still sees what it typed, so only ask it to type secrets you'd
 | `review_at` | `21:00` | Local time of the evening review. Empty turns reviews off. |
 | `weekly_review_day` | `sun` | The evening review is a weekly review on this day. Empty: evening only. |
 | `local_jobs` | `ask` | Background jobs on the machine Hermes runs on: `off`, `ask` or `on`. |
+| `screenshots` | `image` | `image`: device screenshots go to the model as images. `file`: saved, with the path returned, for models that can't take images. |
 
 Local times follow Hermes's `timezone` setting (or `HERMES_TIMEZONE`), else the machine's.
 Settings changes reach the cron jobs at the next session start or `hermes hyperactive setup`.
