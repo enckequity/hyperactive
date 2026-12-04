@@ -1,12 +1,12 @@
 name: hyperactive
-version: 0.3.0
+version: 0.4.0
 manifest_version: 2
 api_version: 1
-description: "Hermes, but it texts you first. Keeps your goals (life > year > quarter > week), promises both ways and decisions, then speaks on its own schedule: check-ins, decision reviews, nudges on stalled goals, and tap cards that decide small things for you after two unanswered asks but never money, public or irreversible ones. Every message names the goal it serves."
+description: "Hermes, but it texts you first, and has hands. Keeps your goals (life > year > quarter > week), promises both ways, decisions, tasks, people, notes, a light calendar and a layered memory that fades unless it stays useful; speaks on its own schedule (morning brief, evening and weekly reviews, check-ins, reminders, decision reviews, birthday and stay-in-touch nudges, tap cards that settle small things but never money, public or irreversible ones); runs long jobs in the background and wakes itself when they end; and acts on your other computers over plain SSH (shell, files, screenshots, mouse, keyboard, clipboard, AppleScript) with your approval for every action by default. Every message names the goal it serves."
 author: Justin
 license: MIT
 requires_hermes: ">=0.21.7"
-tags: [productivity, proactive, goals, cron]
+tags: [productivity, proactive, goals, cron, memory, ssh, computer-use]
 provides_tools:
   - ha_goal_add
   - ha_followup
@@ -14,16 +14,50 @@ provides_tools:
   - ha_commit
   - ha_decide
   - ha_status
+  - ha_remember
+  - ha_recall
+  - ha_revise
+  - ha_forget
+  - ha_pin
+  - ha_person
+  - ha_note
+  - ha_task
+  - ha_event
+  - ha_job
+  - ha_device_add
+  - ha_device_list
+  - ha_device_remove
+  - ha_device_check
+  - ha_device_shell
+  - ha_device_file_read
+  - ha_device_file_write
+  - ha_device_file_list
+  - ha_device_screenshot
+  - ha_device_click
+  - ha_device_move
+  - ha_device_drag
+  - ha_device_scroll
+  - ha_device_type
+  - ha_device_key
+  - ha_device_applescript
+  - ha_device_open
+  - ha_device_clipboard_read
+  - ha_device_clipboard_write
+  - ha_device_notify
 provides_hooks:
   - pre_llm_call
+  - pre_tool_call
   - gateway_platform_event
   - on_session_start
 config_schema:
-  pulse_every: {type: str, default: "every 5m", description: "How often the pulse cron job checks for due items."}
+  pulse_every: {type: str, default: "every 5m", description: "How often the pulse cron job checks for due items (the wake job runs on the same schedule)."}
   deliver: {type: str, default: "origin", description: "Where proactive messages go (cron deliver grammar, e.g. telegram, local)."}
-  quiet_hours: {type: str, default: "", description: "Local window with no proactive messages, e.g. 22:00-07:00. Items are deferred, never dropped."}
+  quiet_hours: {type: str, default: "", description: "Local window with no proactive messages, e.g. 22:00-07:00. Items are deferred, never dropped; only urgent follow-ups go out."}
   card_timeout: {type: str, default: "1h", description: "Tap cards are re-asked after this long, and low-stakes ones applied after twice this."}
   stale_after: {type: str, default: "3d", description: "A week goal with no movement for this long gets one nudge (quarter goals: 4x)."}
   brief_at: {type: str, default: "08:00", description: "Local time of the daily brief, an agent-mode cron job (one model call a day, skipped when there is nothing to brief). Empty turns it off."}
-  max_messages_per_day: {type: int, default: 4, description: "Most proactive messages (pulse runs that said something) per local day; 0 turns the cap off. Items past it stay due and go out the next day."}
+  review_at: {type: str, default: "21:00", description: "Local time of the evening review (weekly review on weekly_review_day), run by the wake job. Empty turns reviews off."}
+  weekly_review_day: {type: str, default: "sun", description: "Day of the weekly review (mon..sun); empty = evening reviews only."}
+  local_jobs: {type: str, default: "ask", description: "Background jobs on the machine Hermes runs on: off, ask (approve each) or on."}
+  max_messages_per_day: {type: int, default: 4, description: "Most proactive messages (pulse runs that said something) per local day; 0 turns the cap off. Items past it stay due and go out the next day. Urgent follow-ups ignore it."}
   max_items: {type: int, default: 5, description: "Most items in one proactive message; the rest wait for the next pulse."}

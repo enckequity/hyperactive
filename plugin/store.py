@@ -19,7 +19,8 @@ HORIZONS = ("life", "year", "quarter", "week")
 STAKES = ("low", "money", "public", "irreversible")
 GOAL_STATUSES = ("active", "done", "paused", "dropped")
 INBOX = "Inbox"
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
+PRIORITIES = ("urgent", "normal", "fyi")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS goals (
@@ -63,7 +64,44 @@ CREATE TABLE IF NOT EXISTS cards (
 CREATE TABLE IF NOT EXISTS events (
   id INTEGER PRIMARY KEY, at TEXT NOT NULL, kind TEXT NOT NULL, goal_id INTEGER, ref TEXT,
   detail TEXT);
+-- v3: memory links, notes, a light calendar, devices (hands over SSH) and their audit, background jobs.
+CREATE TABLE IF NOT EXISTS memory_links (
+  memory_id INTEGER NOT NULL REFERENCES memories(id), entity TEXT NOT NULL CHECK (entity IN ('goal','person')),
+  entity_id INTEGER NOT NULL, PRIMARY KEY (memory_id, entity, entity_id));
+CREATE TABLE IF NOT EXISTS notes (
+  id INTEGER PRIMARY KEY, title TEXT NOT NULL, body TEXT DEFAULT '', tags TEXT DEFAULT '',
+  goal_id INTEGER REFERENCES goals(id), created_at TEXT NOT NULL, updated_at TEXT NOT NULL, archived_at TEXT);
+CREATE TABLE IF NOT EXISTS calendar (
+  id INTEGER PRIMARY KEY, title TEXT NOT NULL, starts_at TEXT NOT NULL, ends_at TEXT, location TEXT DEFAULT '',
+  notes TEXT DEFAULT '', goal_id INTEGER REFERENCES goals(id), remind_min INTEGER NOT NULL DEFAULT 30,
+  status TEXT NOT NULL DEFAULT 'planned', created_at TEXT NOT NULL, reminded_at TEXT);
+CREATE TABLE IF NOT EXISTS devices (
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE, target TEXT NOT NULL, port INTEGER,
+  identity_file TEXT, display TEXT, os TEXT DEFAULT '', info TEXT NOT NULL DEFAULT '{}',
+  level TEXT NOT NULL DEFAULT 'ask' CHECK (level IN ('off','ask','on')),
+  read_level TEXT NOT NULL DEFAULT 'ask' CHECK (read_level IN ('off','ask','on')),
+  shot TEXT NOT NULL DEFAULT '{}', added_at TEXT NOT NULL, checked_at TEXT);
+-- Every hands action: what was asked (secrets redacted), how it was decided, and how it ended.
+CREATE TABLE IF NOT EXISTS device_actions (
+  id INTEGER PRIMARY KEY, at TEXT NOT NULL, device TEXT NOT NULL, tool TEXT NOT NULL, summary TEXT NOT NULL,
+  decision TEXT NOT NULL, ok INTEGER, exit_code INTEGER, ms INTEGER, result TEXT, ended_at TEXT);
+CREATE TABLE IF NOT EXISTS jobs (
+  id INTEGER PRIMARY KEY, title TEXT NOT NULL, command TEXT NOT NULL, device TEXT, cwd TEXT DEFAULT '',
+  goal_id INTEGER REFERENCES goals(id), dir TEXT NOT NULL DEFAULT '', timeout_s INTEGER NOT NULL,
+  status TEXT NOT NULL DEFAULT 'running', exit_code INTEGER, tail TEXT DEFAULT '',
+  started_at TEXT NOT NULL, ended_at TEXT, reported_at TEXT);
 """
+
+# Columns added after v2. connect() adds whichever are missing, so old databases upgrade in place.
+_COLUMNS = {
+    "followups": ["priority TEXT NOT NULL DEFAULT 'normal'"],
+    "tasks": ["priority TEXT NOT NULL DEFAULT 'normal'", "owner TEXT NOT NULL DEFAULT 'user'",
+              "notes TEXT DEFAULT ''", "notified_at TEXT", "woke_at TEXT"],
+    "people": ["relation TEXT DEFAULT ''", "birthday TEXT", "contact_every_days INTEGER", "nudged_at TEXT"],
+    "memories": ["kind TEXT NOT NULL DEFAULT 'fact'", "importance INTEGER NOT NULL DEFAULT 5",
+                 "pinned INTEGER NOT NULL DEFAULT 0", "last_used_at TEXT", "use_count INTEGER NOT NULL DEFAULT 0",
+                 "archived_at TEXT", "archive_reason TEXT", "superseded_by INTEGER", "revises INTEGER"],
+}
 
 
 class StoreError(ValueError):
@@ -179,7 +217,14 @@ def connect(path: Path | str) -> sqlite3.Connection:
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
     conn.executescript(SCHEMA)
-    conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+    if conn.execute("PRAGMA user_version").fetchone()[0] < SCHEMA_VERSION:
+        for table, cols in _COLUMNS.items():
+            have = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
+            for col in cols:
+                if col.split()[0] not in have:
+                    conn.execute(f"ALTER TABLE {table} ADD COLUMN {col}")
+        conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+        conn.commit()
     return conn
 
 
@@ -325,19 +370,24 @@ def stale_goals(conn, at: datetime, stale_after: timedelta, *, include_nudged: b
 
 # --- follow-ups ----------------------------------------------------------------------------
 
-def add_followup(conn, goal_id: int | None, text: str, when: str, kind: str = "followup") -> dict:
+def add_followup(conn, goal_id: int | None, text: str, when: str, kind: str = "followup",
+                 priority: str = "normal") -> dict:
     if kind not in ("followup", "reminder", "nudge"):
         raise StoreError("kind must be followup, reminder or nudge")
+    priority = priority or "normal"
+    if priority not in PRIORITIES:
+        raise StoreError("priority must be urgent, normal or fyi")
     if not (text or "").strip():
         raise StoreError("a follow-up needs text")
     goal_id = resolve_goal(conn, goal_id)
     due = parse_when(when)
-    cur = conn.execute("INSERT INTO followups (goal_id, kind, text, due_at, created_at) VALUES (?,?,?,?,?)",
-                       (goal_id, kind, text.strip(), iso(due), iso(now())))
+    cur = conn.execute("INSERT INTO followups (goal_id, kind, text, due_at, created_at, priority) "
+                       "VALUES (?,?,?,?,?,?)", (goal_id, kind, text.strip(), iso(due), iso(now()), priority))
     log(conn, f"{kind}.schedule", goal_id, text.strip(), f"followup:{cur.lastrowid}")
     touch(conn, goal_id)
     conn.commit()
-    return {"id": cur.lastrowid, "goal_id": goal_id, "due_at": iso(due), "due_local": local_time(due)}
+    return {"id": cur.lastrowid, "goal_id": goal_id, "due_at": iso(due), "due_local": local_time(due),
+            "priority": priority}
 
 
 def get_followup(conn, followup_id: int):
@@ -349,19 +399,12 @@ def pending_followups(conn) -> list[dict]:
         "SELECT * FROM followups WHERE status='pending' ORDER BY due_at")]
 
 
-def add_memory(conn, text: str, tags: str = "") -> int:
-    cur = conn.execute("INSERT INTO memories (text, tags, created_at) VALUES (?,?,?)",
-                       (text.strip(), tags, iso(now())))
-    conn.commit()
-    return cur.lastrowid
-
-
 # --- people, commitments, decisions --------------------------------------------------------
 
 def person_id(conn, name: str) -> int:
     name = (name or "").strip()
     if not name:
-        raise StoreError("a commitment needs a person")
+        raise StoreError("a person needs a name")
     row = conn.execute("SELECT id FROM people WHERE name=?", (name,)).fetchone()
     if row:
         return row["id"]

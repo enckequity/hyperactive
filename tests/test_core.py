@@ -256,7 +256,7 @@ def test_brief_data_is_read_only_and_empty_when_idle(tmp_path, db):
     out = pulse.brief(tmp_path, at=later(0.5))
     assert "Waiting on the user (tap cards):\n- card 1: Pay the $40 domain renewal? (pay / skip; " \
            "recommended pay, money stakes) [goal #2 Open the catalog PR]" in out
-    assert "Scheduled for today:\n- " in out and "followup: Is the PR open? [goal #2" in out
+    assert "Scheduled check-ins today:\n- " in out and "followup: Is the PR open? [goal #2" in out
     assert "Active week goals:\n- #2 Open the catalog PR (under Win a hackathon prize)" in out
     assert db.execute("SELECT COUNT(*) FROM events").fetchone()[0] == events  # changed nothing
     assert store.pending_followups(db)[0]["status"] == "pending"
