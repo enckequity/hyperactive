@@ -50,7 +50,7 @@ hyperactive reaches your machines with plain SSH, using your own keys or agent. 
 installed on them and passwords are never used.
 
 ```bash
-hermes hyperactive device add laptop me@laptop.local        # or me@host:2222, --key ~/.ssh/id_x
+hermes hyperactive device add laptop me@laptop.local        # or me@host:2222, --key PATH
 hermes hyperactive device check laptop                       # OS, what works, what's missing
 ```
 

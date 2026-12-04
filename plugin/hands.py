@@ -233,8 +233,8 @@ def ssh_problem(r: Result, d: dict) -> str | None:
     e = r.err_text
     t = where(d)
     if "Permission denied" in e:
-        return (f"{d['name']}: SSH key not accepted by {t}. Add this machine's public key to ~/.ssh/authorized_keys "
-                f"there (ssh-copy-id {d['target']}), or set identity_file. Passwords are never used.")
+        return (f"{d['name']}: SSH key not accepted by {t}. Copy this machine's public key there with "
+                f"`ssh-copy-id {d['target']}`, or set identity_file. Passwords are never used.")
     if "Host key verification failed" in e or "No ED25519 host key is known" in e or "host key" in e.lower():
         return f"{d['name']}: {t}'s host key isn't known yet. Run `ssh {d['target']}` once yourself and accept it."
     if "Could not resolve hostname" in e:
@@ -323,7 +323,7 @@ _PKG = {"xdotool": "xdotool", "scrot": "scrot", "xclip": "xclip", "notify-send":
 def _install_hint(tool: str) -> str:
     if tool == "cliclick":
         return "Install it with `brew install cliclick`."
-    return f"Install it with your package manager (e.g. `sudo apt install {_PKG.get(tool, tool).split(' ')[0]}`)."
+    return f"Install the {_PKG.get(tool, tool).split(' ')[0]} package with your package manager (apt, dnf, pacman)."
 
 
 def check_script() -> str:
