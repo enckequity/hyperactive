@@ -106,7 +106,7 @@ def decide(messages: list, tools: list) -> dict:
             args["parent_id"] = int(year.group(1))
         return _calls([("ha_goal_add", args)], tools)
 
-    seen = "hyperactive: the user's objective tree" in system
+    seen = "The user's objective tree" in system
     return {"role": "assistant", "content": f"(stub model) hyperactive section in system prompt: {seen}"}
 
 

@@ -93,9 +93,20 @@ def _settings(ctx) -> dict:
         "every": ctx.get_config("pulse_every", default="every 5m") or "every 5m",
         "deliver": ctx.get_config("deliver", default="origin") or "origin",
         "brief_at": (ctx.get_config("brief_at", default="08:00") or "").strip(),
-        "local_jobs": (ctx.get_config("local_jobs", default="ask") or "ask").strip(),
+        "local_jobs": _level(ctx.get_config("local_jobs", default="ask")),
         **{k: ctx.get_config(k, default=pulse.DEFAULTS[k]) for k in PULSE_SETTINGS},
     }
+
+
+def _level(value) -> str:
+    """off/ask/on from config. YAML reads a bare `on`/`off` (what `hermes config set ... on` writes)
+    as true/false, so booleans count too. Anything unreadable is `ask`."""
+    if value is True:
+        return "on"
+    if value is False:
+        return "off"
+    text = str(value or "").strip().lower()
+    return text if text in hands.LEVELS else "ask"
 
 
 def _hermes_timezone() -> str:
@@ -563,8 +574,7 @@ def _card_timing(stakes: str, card_timeout: str) -> str:
 
 def _make_hands(ctx) -> hands_tools.Hands:
     def local_jobs_level():
-        level = (_settings(ctx)["local_jobs"] if ctx is not None else "ask")
-        return level if level in hands.LEVELS else "ask"
+        return _settings(ctx)["local_jobs"] if ctx is not None else "ask"
     return hands_tools.Hands(_db, _data_dir, local_jobs_level=local_jobs_level)
 
 

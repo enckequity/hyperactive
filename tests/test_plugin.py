@@ -264,3 +264,11 @@ def test_no_reference_product_names_or_personal_data_in_the_plugin():
         if path.is_file() and path.suffix in (".py", ".md", ".yaml"):
             text = path.read_text().lower()
             assert not any(b in text for b in banned), path
+
+
+def test_level_settings_accept_yaml_booleans(loaded):
+    # `hermes config set plugins.entries.hyperactive.settings.local_jobs on` stores YAML true.
+    _manager, plugin = loaded
+    level = plugin.module._level
+    assert [level(v) for v in (True, False, "on", " Ask ", "OFF", None, "yes", 3)] == \
+        ["on", "off", "on", "ask", "off", "ask", "ask", "ask"]
