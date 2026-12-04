@@ -50,7 +50,7 @@ def _reply_to_tool(messages: list) -> str:
                 result = json.loads(result)
             except ValueError:
                 pass
-    if not isinstance(result, dict) or not result.get("success", True):
+    if not isinstance(result, dict) or not result.get("success", "error" not in result):
         return f"That didn't work: {(result or {}).get('error', raw[:200])}"
     if "stdout" in result:
         return f"Ran it on {result.get('device')}: {result['stdout'].strip().splitlines()[0] if result['stdout'].strip() else '(no output)'}"
@@ -75,11 +75,11 @@ def decide(messages: list, tools: list) -> dict:
 
     everything = " ".join(_text(x.get("content")) for x in messages)
     if "hyperactive wake-up" in everything:
-        job = re.search(r'- job \d+ "([^"]*)" on [^:]+: (\w+), exit (\S+)', everything)
+        job = re.search(r'- job \d+ "([^"]*)" on [^:]+: (\w+), exit (\d+|unknown)', everything)
         if not job:
             return {"role": "assistant", "content": "[SILENT]"}
         title, status, code = job.groups()
-        section = everything.split("log tail:", 1)[-1].split("\n\n")[0]
+        section = everything.split("log tail:", 1)[-1].split("\n\n")[0].split("```")[0]
         tail = [x.strip() for x in section.splitlines() if x.strip()]
         last = f"Last line: {tail[-1]}" if tail else ""
         verb = "finished" if status == "done" else status

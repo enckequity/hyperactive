@@ -441,3 +441,16 @@ def test_identical_calls_each_need_their_own_pass(ctl):
     assert json.loads(ctl.handler("ha_device_click")(args))["success"]
     assert json.loads(ctl.handler("ha_device_click")(args))["success"]
     assert not json.loads(ctl.handler("ha_device_click")(args))["success"]  # a third, unapproved
+
+
+def test_control_socket_path_stays_short_inside_hermes(monkeypatch, tmp_path):
+    # Hermes sets TMPDIR deep inside HERMES_HOME; a socket path over 104 bytes breaks every SSH call.
+    deep = tmp_path / ("x" * 90)
+    deep.mkdir()
+    monkeypatch.setattr(hands.tempfile, "gettempdir", lambda: str(deep))
+    path = hands.control_dir()
+    assert path is None or len(path) + 1 + 40 + 18 <= 104
+    argv = hands.SSHRunner().argv({"target": "a@b"})
+    assert any(o.startswith("ControlPath=/tmp/") for o in argv) or "ControlMaster=no" in argv
+    monkeypatch.setattr(hands.os.path, "join", lambda *a: "/" + "y" * 100)
+    assert hands.control_dir() is None and "ControlMaster=no" in hands.SSHRunner().argv({"target": "a@b"})

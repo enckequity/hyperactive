@@ -49,7 +49,11 @@ phone() {  # print new deliveries; returns 0 if any were printed
     fi
     printf '  ┌─ phone · %s %s\n' "$(sed -n 's/^\*\*Run Time:\*\* .* \([0-9:]*\):[0-9]*$/\1/p' "$f")" \
       "──────────────────────────────────────────────────"
-    sed '1,/^---$/d' "$f" | sed '/./,$!d' | fold -s -w 64 | sed 's/^/  │ /'
+    if grep -q '^## Response' "$f"; then  # an agent-mode run: only the model's reply is delivered
+      sed '1,/^## Response/d' "$f" | sed '/./,$!d' | fold -s -w 64 | sed 's/^/  │ /'
+    else
+      sed '1,/^---$/d' "$f" | sed '/./,$!d' | fold -s -w 64 | sed 's/^/  │ /'
+    fi
     printf '  └%s\n' "────────────────────────────────────────────────────────────────"
     shown=0
   done
@@ -73,6 +77,7 @@ hermes hyperactive uninstall >/dev/null
 rm -f "$DATA"/hyperactive.db*
 set_cfg pulse_every "every 1m"; set_cfg deliver local; set_cfg card_timeout 1m
 set_cfg stale_after 3d; set_cfg quiet_hours ""
+set_cfg max_messages_per_day 0   # the demo sends more in 15 minutes than a real day should
 hermes config set model.provider custom >/dev/null
 if [[ -n "$REAL" ]]; then
   hermes config set model.base_url "$REAL" >/dev/null
@@ -162,10 +167,10 @@ if [[ -x "$SSHD" ]]; then
   note "the user registers a machine (nothing is installed on it):"
   hermes hyperactive device add laptop "$USER@127.0.0.1:$PORT" | sed 's/^/    /'
   note "level ask, and nobody at a terminal to approve: Hermes refuses the action"
-  chat 'tool: ha_device_shell {"device": "laptop", "command": "uname -sr"}'
+  chat "${REAL:+What kernel is my laptop running? Check it.}${REAL:-tool: ha_device_shell {\"device\": \"laptop\", \"command\": \"uname -sr\"}}"
   note "the user raises the level (at a terminal, it asks them to type yes):"
   script -qc "hermes hyperactive device level laptop on" /dev/null <<< yes | tail -1 | sed 's/^/    /'
-  chat 'tool: ha_device_shell {"device": "laptop", "command": "uname -sr"}'
+  chat "${REAL:+What kernel is my laptop running? Check it.}${REAL:-tool: ha_device_shell {\"device\": \"laptop\", \"command\": \"uname -sr\"}}"
   note "every action is in the audit log:"
   hermes hyperactive device log laptop | sed 's/^/    /'
   hermes hyperactive device remove laptop >/dev/null

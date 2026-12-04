@@ -178,11 +178,23 @@ def recent_actions(conn, device_name: str | None = None, limit: int = 20) -> lis
 
 # --- SSH -----------------------------------------------------------------------------------
 
-def control_dir() -> str:
-    path = os.path.join(tempfile.gettempdir(), f"hyperactive-ssh-{os.getuid()}")
-    os.makedirs(path, mode=0o700, exist_ok=True)
-    os.chmod(path, 0o700)
-    return path
+CONTROL_MAX = 104 - 1 - 40 - 18  # sun_path limit, minus "/", the %C hash and ssh's temporary suffix
+
+
+def control_dir() -> str | None:
+    """A private folder for SSH control sockets, short enough for a socket path. Hermes points
+    TMPDIR deep inside HERMES_HOME, so /tmp comes first. None: no short folder, so no reuse."""
+    for base in ("/tmp", tempfile.gettempdir()):
+        path = os.path.join(base, f"hyperactive-ssh-{os.getuid()}")
+        if len(path) > CONTROL_MAX:
+            continue
+        try:
+            os.makedirs(path, mode=0o700, exist_ok=True)
+            os.chmod(path, 0o700)
+            return path
+        except OSError:
+            continue
+    return None
 
 
 class SSHRunner:
@@ -190,8 +202,10 @@ class SSHRunner:
 
     def argv(self, d: dict) -> list[str]:
         args = ["ssh", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=15",
-                "-o", "ServerAliveCountMax=3", "-o", "ControlMaster=auto", "-o", f"ControlPath={control_dir()}/%C",
-                "-o", "ControlPersist=120", "-o", "LogLevel=ERROR"]
+                "-o", "ServerAliveCountMax=3", "-o", "LogLevel=ERROR"]
+        cdir = control_dir()
+        args += (["-o", "ControlMaster=auto", "-o", f"ControlPath={cdir}/%C", "-o", "ControlPersist=120"]
+                 if cdir else ["-o", "ControlMaster=no"])
         if d.get("port"):
             args += ["-p", str(int(d["port"]))]
         if d.get("identity_file"):
