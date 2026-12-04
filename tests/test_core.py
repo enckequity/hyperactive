@@ -17,6 +17,12 @@ M = timedelta(minutes=1)
 H = timedelta(hours=1)
 
 
+@pytest.fixture(autouse=True)
+def no_host_ledger(monkeypatch):
+    """A host with TeamShift's shared ledger installed (and its daily budget spent) must not defer these pulses."""
+    monkeypatch.setattr(pulse, "LEDGER_DIRS", ())
+
+
 @pytest.fixture
 def db(tmp_path):
     conn = store.connect(tmp_path / "hyperactive.db")
@@ -302,7 +308,8 @@ def _due(db):
     db.commit()
 
 
-def test_ledger_defaults_to_workspace_follow_through():
+def test_ledger_defaults_to_workspace_follow_through(monkeypatch):
+    monkeypatch.undo()  # the real defaults, not no_host_ledger's
     assert pulse.LEDGER_DIRS[0] == "/opt/hermes/plugins/workspace-follow-through"
 
 
