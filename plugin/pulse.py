@@ -26,7 +26,8 @@ try:
 except ImportError:  # loaded as a top-level module by the cron shim
     import store  # type: ignore[no-redef]
 
-DEFAULTS = {"quiet_hours": "", "card_timeout": "1h", "stale_after": "3d", "max_items": 5, "max_messages_per_day": 4, "timezone": ""}
+DEFAULTS = {"quiet_hours": "", "card_timeout": "1h", "stale_after": "3d", "max_items": 5, "max_messages_per_day": 4, "timezone": "",
+            "ledger_dir": ""}
 STAKES_REASON = {"money": "It involves money", "public": "It's public",
                  "irreversible": "It can't be undone"}
 
@@ -52,14 +53,25 @@ def in_quiet_hours(spec: str, at: datetime) -> bool:
     return start <= t < end if start < end else (t >= start or t < end)
 
 
-LEDGER_DIRS = ("/opt/hermes/plugins/brand-guard",)  # fixed install path only: never taken from the environment
+# The shared ledger is executed, so it only ever comes from the root-owned plugin install tree, never from the environment.
+LEDGER_ROOT = "/opt/hermes/plugins"
+LEDGER_DIRS = (f"{LEDGER_ROOT}/workspace-follow-through", f"{LEDGER_ROOT}/brand-guard")  # brand-guard: installs from before #8544
 
 
-def _shared_ledger():
-    """TeamShift's one daily budget for every proactive nudge (#6966), from the brand-guard plugin, or None where it is not installed."""
-    for base in LEDGER_DIRS:
-        path = Path(base) / "proactive_ledger.py" if base else None
-        if path and path.is_file():
+def _ledger_paths(configured: str = "") -> list[Path]:
+    """The `ledger_dir` setting first, when its proactive_ledger.py resolves (symlinks and .. included) inside LEDGER_ROOT, then LEDGER_DIRS."""
+    paths = []
+    if configured:
+        path = (Path(configured) / "proactive_ledger.py").resolve()
+        if Path(LEDGER_ROOT).resolve() in path.parents:
+            paths.append(path)
+    return paths + [Path(base) / "proactive_ledger.py" for base in LEDGER_DIRS if base]
+
+
+def _shared_ledger(configured: str = ""):
+    """TeamShift's one daily budget for every proactive nudge (#6966), from the workspace-follow-through plugin, or None where it is not installed."""
+    for path in _ledger_paths(configured):
+        if path.is_file():
             try:
                 spec = importlib.util.spec_from_file_location("ts_proactive_ledger", path)
                 mod = importlib.util.module_from_spec(spec)
@@ -141,7 +153,7 @@ def run(data_dir: Path, at: datetime | None = None) -> str:
         daily = int(cfg["max_messages_per_day"])
         if daily > 0 and messages_today(conn, at) >= daily:
             return ""  # deferred, not dropped: due items stay due and go out on the next day's first pulse
-        shared = _shared_ledger()
+        shared = _shared_ledger(cfg.get("ledger_dir") or "")
         try:
             spent = shared is not None and not shared.admit(shared.WORKSPACE, "hyperactive", at=at, tz=cfg.get("timezone") or None, **_shared_cap())[0]
         except Exception:

@@ -100,6 +100,7 @@ schedules its own check-ins. A gateway (`hermes gateway`) has to be running for 
 | `max_items` | `5` | Most items in one message. |
 | `max_messages_per_day` | `4` | Most messages (pulse runs that said something) per local day; `0` is no cap. The rest stay due. |
 | `brief_at` | `08:00` | Local time of the daily brief. Empty turns it off. |
+| `ledger_dir` | empty | Directory of a shared `proactive_ledger.py` daily budget that every proactive source counts against (TeamShift). Empty uses `/opt/hermes/plugins/workspace-follow-through`. The file is executed, so a directory is accepted only when the file resolves inside the root-owned `/opt/hermes/plugins/`; anything else is ignored. It is never read from the environment. |
 
 Local times follow Hermes's `timezone` setting (or `HERMES_TIMEZONE`), else the machine's.
 

@@ -289,3 +289,45 @@ def test_daily_message_cap_defers_without_dropping(tmp_path, db):
     store.add_followup(db, goal, "third ping", "in 1m")
     db.commit()
     assert "third ping" in pulse.run(tmp_path, at=at + 27 * H)  # 0 turns the cap off
+
+
+def _spent_ledger(base: Path) -> Path:
+    base.mkdir(parents=True, exist_ok=True)
+    (base / "proactive_ledger.py").write_text('WORKSPACE = "w"\ndef admit(*a, **k):\n    return (False,)\n')
+    return base
+
+
+def _due(db):
+    store.add_followup(db, store.add_goal(db, "Ship it", "week"), "ping", "in 1m")
+    db.commit()
+
+
+def test_ledger_defaults_to_workspace_follow_through():
+    assert pulse.LEDGER_DIRS[0] == "/opt/hermes/plugins/workspace-follow-through"
+
+
+def test_configured_ledger_dir_inside_plugin_tree_spends_the_shared_budget(tmp_path, db, monkeypatch):
+    root = tmp_path / "plugins"
+    _spent_ledger(root / "custom")
+    monkeypatch.setattr(pulse, "LEDGER_ROOT", str(root))
+    monkeypatch.setattr(pulse, "LEDGER_DIRS", ())
+    _due(db)
+    (tmp_path / "pulse.json").write_text(json.dumps({"ledger_dir": str(root / "custom")}))
+    assert pulse.run(tmp_path, at=later(5)) == ""  # the shared budget is spent: deferred
+    (tmp_path / "pulse.json").write_text("{}")
+    assert "ping" in pulse.run(tmp_path, at=later(6))  # no ledger configured or installed: it goes out
+
+
+@pytest.mark.parametrize("where", ["outside", "dotdot", "symlink"])
+def test_configured_ledger_dir_outside_plugin_tree_is_never_executed(tmp_path, db, monkeypatch, where):
+    root = tmp_path / "plugins"
+    root.mkdir()
+    outside = _spent_ledger(tmp_path / "elsewhere")
+    if where == "symlink":
+        (root / "link").symlink_to(outside)
+    configured = {"outside": outside, "dotdot": root / ".." / "elsewhere", "symlink": root / "link"}[where]
+    monkeypatch.setattr(pulse, "LEDGER_ROOT", str(root))
+    monkeypatch.setattr(pulse, "LEDGER_DIRS", ())
+    _due(db)
+    (tmp_path / "pulse.json").write_text(json.dumps({"ledger_dir": str(configured)}))
+    assert "ping" in pulse.run(tmp_path, at=later(5))
