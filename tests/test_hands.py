@@ -454,3 +454,24 @@ def test_control_socket_path_stays_short_inside_hermes(monkeypatch, tmp_path):
     assert any(o.startswith("ControlPath=/tmp/") for o in argv) or "ControlMaster=no" in argv
     monkeypatch.setattr(hands.os.path, "join", lambda *a: "/" + "y" * 100)
     assert hands.control_dir() is None and "ControlMaster=no" in hands.SSHRunner().argv({"target": "a@b"})
+
+
+def test_a_blocked_call_never_admits_a_later_one(ctl):
+    # Hermes's gate refused call c1 (post_tool_call status=blocked); an identical later call that
+    # somehow skipped the hook must not ride on c1's record.
+    args = {"device": "tower", "command": "rm -rf ~/build"}
+    assert ctl.pre_tool_call(tool_name="ha_device_shell", args=args, tool_call_id="c1")["action"] == "approve"
+    ctl.post_tool_call(tool_name="ha_device_shell", args=args, status="blocked", tool_call_id="c1",
+                       error_message="BLOCKED: denied")
+    n = len(ctl.runner.scripts)
+    out = json.loads(ctl.handler("ha_device_shell")(args))
+    assert not out["success"] and len(ctl.runner.scripts) == n
+    rows = hands.recent_actions(ctl.conn(), "tower")
+    assert rows[-1]["decision"] == "not approved" and rows[-1]["ok"] == 0
+    # Raised to on afterwards: the new call is logged on its own row, nothing stale is reused.
+    hands.set_level(ctl.conn(), "tower", "on")
+    assert ctl.pre_tool_call(tool_name="ha_device_shell", args=args, tool_call_id="c2") is None
+    json.loads(ctl.handler("ha_device_shell")(args))
+    rows = hands.recent_actions(ctl.conn(), "tower")
+    assert (rows[0]["decision"], rows[0]["ok"]) == ("allowed (on)", 1)
+    assert ctl.post_tool_call(tool_name="terminal", args={}, status="blocked") is None

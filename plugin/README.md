@@ -204,6 +204,8 @@ Settings changes reach the cron jobs at the next session start or `hermes hypera
     message is a card option, it records that answer.
   - `pre_tool_call` puts its own device and job tools behind Hermes's approval prompt (or blocks
     them when a device is `off`). It ignores every other tool.
+  - `post_tool_call` notes when Hermes blocked one of those calls, for the audit log. It ignores
+    every other tool.
   - `on_session_start` runs the self-heal.
   - `gateway_platform_event` reads Telegram reactions to answer cards.
 - **Autonomy.** A low-stakes tap card can be applied without you after two unanswered asks; it

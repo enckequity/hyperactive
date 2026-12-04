@@ -843,6 +843,8 @@ def _device_command(conn, args: list[str]) -> str:
     if sub == "log":
         rows = hands.recent_actions(conn, rest[0] if rest else None, 25)
         def outcome(r) -> str:
+            if r["decision"] == "not approved":
+                return " (not run)"
             if r["ok"] is None:
                 return " (not run: denied or unanswered)" if r["decision"] == "asked" else ""
             return ", ok" if r["ok"] else f", failed: {(r['result'] or '').splitlines()[0][:80] if r['result'] else ''}"
@@ -1054,6 +1056,7 @@ def register(ctx):
     for schema in hands_tools.SCHEMAS:
         ctx.register_tool(name=schema["name"], toolset=PLUGIN, schema=schema, handler=hands_ctl.handler(schema["name"]))
     ctx.register_hook("pre_tool_call", hands_ctl.pre_tool_call)
+    ctx.register_hook("post_tool_call", hands_ctl.post_tool_call)
 
     def command(raw):
         return _command(ctx, handlers, raw)

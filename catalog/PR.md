@@ -38,8 +38,10 @@ What changed in the plugin:
 - **Network:** SSH to devices the user registered, nothing else.
 - **Files:** a third 4-line shim in `HERMES_HOME/scripts/`; the last 20 screenshots and local job
   folders in `plugin-data/hyperactive/`; on a device, job folders under `~/.cache/hyperactive/jobs/`.
-- **Hooks:** `pre_tool_call` is new. It returns a directive only for the plugin's own `ha_device_*`
-  and `ha_job` tools and never raises; on its own error it blocks those tools only.
+- **Hooks:** `pre_tool_call` and `post_tool_call` are new. `pre_tool_call` returns a directive only
+  for the plugin's own `ha_device_*` and `ha_job` tools and never raises; on its own error it blocks
+  those tools only. `post_tool_call` only records, in the plugin's audit log, that Hermes blocked
+  one of those calls.
 
 ## How to Test
 

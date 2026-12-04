@@ -195,6 +195,13 @@ def test_hands_hook_runs_through_hermes(loaded):
                  "rule_key": d["rule_key"]}
     assert [r for r in manager.invoke_hook("pre_tool_call", tool_name="terminal", args={"command": "ls"},
                                            task_id="t") if r] == []
+    manager.invoke_hook("post_tool_call", tool_name="ha_device_shell", args={"device": "laptop", "command": "uptime"},
+                        result="{}", task_id="t", status="blocked", error_message="BLOCKED")
+    conn = mod._db()
+    try:
+        assert mod.hands.recent_actions(conn, "laptop")[0]["decision"] == "not approved"
+    finally:
+        conn.close()
 
 
 def test_device_levels_only_from_the_user(loaded, monkeypatch):

@@ -143,8 +143,11 @@ through Tool Search's `tool_call` bridge (which re-dispatches the real tool thro
   default. `off` returns a `block` directive. Levels change only through `/ha device level`
   (typed by the user) or the CLI, which asks for a typed "yes" at a real terminal before raising
   a level to `on`, so the model can't raise its own permissions through Hermes's terminal tool.
-- The hook records each call it saw (tool + canonical args). The handler refuses an `ask` call the
-  hook never saw, so a dispatch path that skipped the hook fails closed.
+- The hook records each call it saw (tool + canonical args + tool call id). The handler refuses an
+  `ask` call the hook never saw, so a dispatch path that skipped the hook fails closed. When the
+  gate blocks a call, Hermes fires `post_tool_call` with `status="blocked"`; the plugin removes that
+  call's record (so it can't admit a later identical call) and audits it as "not approved".
+  Handlers don't receive the tool call id, so they take the newest record for their exact args.
 - `rule_key` is `hyperactive:<device>:<op>` (plus a hash of the command for shell/AppleScript), so
   Hermes's "session"/"always" answers have a sensible grain.
 - Audit: `device_actions(at, device, tool, summary, decision, ok, exit_code, ms, result)`. The

@@ -177,29 +177,45 @@ def _key(tool: str, args: dict) -> str:
 
 
 class Gate:
-    """Remembers which calls passed the pre_tool_call hook, so the handler can tell. Identical calls
-    (two same clicks in one turn) queue up, one entry each."""
+    """Remembers which calls passed the pre_tool_call hook, so the handler can tell. Each record
+    carries the tool call id; a call Hermes then blocks (denied, unanswered, no human present) is
+    removed by the post_tool_call hook, so it can never admit a later call. Handlers take the
+    newest record for their exact arguments."""
 
-    TTL = 1800
+    TTL = 900
 
     def __init__(self):
         self._lock = threading.Lock()
-        self._seen: dict[str, list[tuple[float, int, str]]] = {}
+        self._seen: dict[str, list[tuple[float, int, str, str]]] = {}
 
-    def note(self, tool: str, args: dict, audit_id: int, decision: str) -> None:
+    def _prune(self) -> None:
+        now = time.monotonic()
+        self._seen = {k: [e for e in v if now - e[0] < self.TTL] for k, v in self._seen.items()}
+        self._seen = {k: v for k, v in self._seen.items() if v}
+
+    def note(self, tool: str, args: dict, audit_id: int, decision: str, call_id: str = "") -> None:
         with self._lock:
-            now = time.monotonic()
-            self._seen = {k: [e for e in v if now - e[0] < self.TTL] for k, v in self._seen.items()}
-            self._seen = {k: v for k, v in self._seen.items() if v}
-            self._seen.setdefault(_key(tool, args), []).append((now, audit_id, decision))
+            self._prune()
+            self._seen.setdefault(_key(tool, args), []).append((time.monotonic(), audit_id, decision, call_id or ""))
 
     def take(self, tool: str, args: dict) -> tuple[int, str] | None:
         with self._lock:
+            self._prune()
             queue = self._seen.get(_key(tool, args))
             if not queue:
                 return None
-            hit = queue.pop(0)
+            hit = queue.pop()
         return hit[1], hit[2]
+
+    def drop(self, tool: str, args: dict, call_id: str = "") -> tuple[int, str] | None:
+        """Forget the record of a call Hermes blocked: by call id, else the newest for these args."""
+        with self._lock:
+            queue = self._seen.get(_key(tool, args)) or []
+            for i in range(len(queue) - 1, -1, -1):
+                if not call_id or queue[i][3] == call_id:
+                    hit = queue.pop(i)
+                    return hit[1], hit[2]
+        return None
 
 
 class Hands:
@@ -229,6 +245,29 @@ class Hands:
         d = hands.device(conn, args.get("device"))
         return d["name"], hands.level_for(d, OP[tool])
 
+    def post_tool_call(self, tool_name: str = "", args: dict | None = None, status: str | None = None,
+                       tool_call_id: str = "", error_message: str | None = None, **_kw):
+        """Hermes hook: when the approval gate blocked one of our calls, drop its record and say so
+        in the audit log. Observer only; never raises."""
+        try:
+            if status != "blocked" or not self._ours(tool_name):
+                return None
+            hit = self.gate.drop(tool_name, args if isinstance(args, dict) else {}, tool_call_id or "")
+            if hit and hit[0]:
+                conn = self.db()
+                try:
+                    hands.audit_end(conn, hit[0], ok=False, decision="not approved",
+                                    result=(error_message or "blocked by Hermes's approval gate")[:300])
+                finally:
+                    conn.close()
+        except Exception:
+            logger.exception("hyperactive post_tool_call failed")
+        return None
+
+    @staticmethod
+    def _ours(tool_name: str) -> bool:
+        return tool_name in GATED or tool_name in ALWAYS_ASK or tool_name == "ha_job"
+
     def pre_tool_call(self, tool_name: str = "", args: dict | None = None, **_kw):
         """Hermes hook. Must never raise: a raising pre_tool_call blocks every tool."""
         try:
@@ -251,7 +290,7 @@ class Hands:
                         f"hyperactive: hands are off for {name}. The user can allow them with "
                         f"/ha device level {name} ask (or on).")}
                 audit_id = hands.audit_start(conn, name, tool_name, line, "asked" if level == "ask" else "allowed (on)")
-                self.gate.note(tool_name, args, audit_id, level)
+                self.gate.note(tool_name, args, audit_id, level, str(_kw.get("tool_call_id") or ""))
             finally:
                 conn.close()
             if level == "on":
