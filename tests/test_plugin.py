@@ -251,6 +251,33 @@ def test_setup_creates_three_jobs_and_shims(loaded):
     assert saved["review_at"] == "21:00" and saved["weekly_review_day"] == "sun"
 
 
+def test_cli_fallback_is_skipped_in_a_cron_session(loaded, monkeypatch):
+    # In a cron run with cron.allow_agent_scheduling off the cron tool isn't loaded; the self-heal
+    # must not go around that through the `hermes cron` CLI.
+    _manager, plugin = loaded
+    mod = plugin.module
+    cli = []
+    monkeypatch.setattr(mod, "_hermes_cli", lambda *a: cli.append(a) or
+                        mod.subprocess.CompletedProcess(a, 0, "", ""))
+
+    class Ctx:
+        def get_config(self, key, default=None):
+            return {"deliver": "local"}.get(key, default)
+
+        def dispatch_tool(self, name, args):
+            return json.dumps({"error": f"Unknown tool: {name}"})
+
+    monkeypatch.setenv("HERMES_CRON_SESSION", "1")
+    assert mod._in_cron_session()
+    assert "skipped" in mod.ensure_pulse(Ctx())
+    assert "cron run" in mod.remove_pulse(Ctx())
+    assert cli == []
+    monkeypatch.delenv("HERMES_CRON_SESSION")
+    assert not mod._in_cron_session()
+    mod.ensure_pulse(Ctx())  # outside a session (`hermes hyperactive ...`) the CLI is still the way
+    assert cli and cli[0][:2] == ("cron", "list")
+
+
 def test_system_prompt_has_the_guide_and_devices(loaded):
     _manager, plugin = loaded
     mod = plugin.module

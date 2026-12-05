@@ -29,6 +29,9 @@ DEFAULT_TIMEOUT = 2 * 3600
 MAX_TIMEOUT = 24 * 3600
 TAIL_BYTES = 3000
 REMOTE_DIR = ".cache/hyperactive/jobs"
+# A local job gets only these from Hermes's environment, so provider keys and other secrets the
+# gateway or CLI holds never reach the command.
+JOB_ENV_KEYS = ("PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "LC_CTYPE", "SHELL", "TMPDIR", "TERM")
 
 WRAPPER = """d={dir}
 echo $$ > "$d/pid"
@@ -46,6 +49,11 @@ pkill -P $w 2>/dev/null; kill $w 2>/dev/null
 def _wrapper(dir_word: str, cwd: str | None, timeout: int) -> str:
     cwd_word = hands._path(cwd) if cwd else '"$HOME"'
     return WRAPPER.format(dir=dir_word, cwd=cwd_word, cwd_label=shlex.quote(cwd or "~"), timeout=int(timeout))
+
+
+def job_env() -> dict:
+    """The environment a local job runs with: a short allowlist from os.environ, nothing else."""
+    return {k: os.environ[k] for k in JOB_ENV_KEYS if k in os.environ}
 
 
 def start(conn, data_dir: Path, command: str, *, title: str = "", device: dict | None = None, runner=None,
@@ -66,7 +74,7 @@ def start(conn, data_dir: Path, command: str, *, title: str = "", device: dict |
             (jdir / "wrapper.sh").write_text(_wrapper(shlex.quote(str(jdir)), cwd, timeout))
             subprocess.Popen(["/bin/sh", str(jdir / "wrapper.sh")], stdin=subprocess.DEVNULL,
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
-                             cwd=str(jdir))
+                             cwd=str(jdir), env=job_env())
             where = str(jdir)
         else:
             rel = f"{REMOTE_DIR}/{job_id}-{os.urandom(3).hex()}"

@@ -152,7 +152,9 @@ prompt. The model still sees what it typed, so only ask it to type secrets you'd
   status). It never makes an arbitrary tool call.
 - **Background jobs.** `ha_job` starts a command detached, on this machine or on a device, in a
   folder of its own (`plugin-data/hyperactive/jobs/` here, `~/.cache/hyperactive/jobs/` on a
-  device) with its log and exit code. A timeout (default 2 hours) stops it.
+  device) with its log and exit code. A timeout (default 2 hours) stops it. A local job runs on
+  the host, not in Hermes's terminal sandbox, with a scrubbed environment (PATH, HOME, USER,
+  LOGNAME, LANG, LC_ALL, LC_CTYPE, SHELL, TMPDIR, TERM only), so provider API keys never reach it.
 - **Context.** The goal tree, your devices and a short guide go in the system prompt. A few lines
   about due cards, commitments and reviews are added to each turn.
 - **Stale goals.** A week goal with no activity for `stale_after` (a quarter goal: 4× that) gets

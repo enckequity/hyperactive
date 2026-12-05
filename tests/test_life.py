@@ -223,6 +223,21 @@ def test_local_job_runs_detached_and_is_reported(tmp_path, db):
     assert pulse.wake(tmp_path) == ""  # reported once
 
 
+def test_local_job_gets_a_minimal_environment(tmp_path, db, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-fake-should-not-leak")
+    monkeypatch.setenv("HA_TEST_SECRET", "nope")
+    j = jobs.start(db, tmp_path, 'echo "key=${OPENAI_API_KEY:-unset} other=${HA_TEST_SECRET:-unset} '
+                                 'path=${PATH:+set}"; env', title="env")
+    deadline = _time.time() + 10
+    while not jobs.poll(db) and _time.time() < deadline:
+        _time.sleep(0.2)
+    done = jobs.job(db, j["id"])
+    assert done["status"] == "done", done["tail"]
+    assert "key=unset other=unset path=set" in done["tail"]
+    assert "sk-fake-should-not-leak" not in done["tail"] and "HA_TEST_SECRET" not in done["tail"]
+    assert set(jobs.job_env()) <= set(jobs.JOB_ENV_KEYS) and "PATH" in jobs.job_env()
+
+
 def test_local_job_timeout_and_cancel(tmp_path, db):
     j = jobs.start(db, tmp_path, "sleep 30", timeout_s=1)
     deadline = _time.time() + 15
