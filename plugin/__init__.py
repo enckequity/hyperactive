@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 import re
 import shlex
 import shutil
@@ -142,6 +143,10 @@ def ensure_pulse(ctx) -> dict:
 
     listed = json.loads(ctx.dispatch_tool("cronjob_manage", {"action": "list"}) or "{}")
     if str(listed.get("error", "")).startswith("Unknown tool"):
+        if _in_cron_session():
+            # Inside a cron run the cron tool is missing because cron.allow_agent_scheduling is
+            # off. Respect that: no `hermes cron` behind its back.
+            return {"skipped": "cron session; cron.allow_agent_scheduling is off"}
         # `hermes hyperactive ...` runs outside a session, where the cron tool isn't loaded.
         return _ensure_jobs_cli(specs)
     existing = {j.get("name"): j for j in listed.get("jobs", [])}
@@ -176,6 +181,17 @@ def _result(results: dict) -> dict:
     if BRIEF_JOB_NAME in results:
         out["brief"] = results[BRIEF_JOB_NAME]
     return out
+
+
+def _in_cron_session() -> bool:
+    """True inside a Hermes cron run: the scheduler sets HERMES_CRON_SESSION for the run (a
+    session var, falling back to the process environment, as Hermes's own cron tool checks it)."""
+    try:
+        from gateway.session_context import get_session_env
+        value = get_session_env("HERMES_CRON_SESSION", "")
+    except Exception:
+        value = os.environ.get("HERMES_CRON_SESSION", "")
+    return str(value or "").strip().lower() in {"1", "true", "yes", "on"}
 
 
 def _hermes_cli(*args) -> subprocess.CompletedProcess:
@@ -236,6 +252,8 @@ def remove_pulse(ctx) -> str:
     removed = []
     listed = json.loads(ctx.dispatch_tool("cronjob_manage", {"action": "list"}) or "{}")
     if str(listed.get("error", "")).startswith("Unknown tool"):
+        if _in_cron_session():
+            return "Can't change cron jobs from inside a cron run (cron.allow_agent_scheduling is off)."
         for job in _cli_jobs().values():
             if _hermes_cli("cron", "remove", job["id"]).returncode == 0:
                 removed.append(f"cron job {job['name']}")
