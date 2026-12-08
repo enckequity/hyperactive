@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 import re
 import shlex
 import shutil
@@ -140,6 +141,11 @@ def ensure_pulse(ctx) -> dict:
     _write_shims(data_dir)
     specs = _job_specs(cfg)
 
+    if _in_cron_session():
+        # A cron run never changes cron jobs: not through the cron tool (dispatch_tool reaches it
+        # even when the run's toolsets leave it out) and not through `hermes cron` behind its back.
+        # The next ordinary session heals the jobs.
+        return {"skipped": "cron session; cron jobs are changed outside cron runs"}
     listed = json.loads(ctx.dispatch_tool("cronjob_manage", {"action": "list"}) or "{}")
     if str(listed.get("error", "")).startswith("Unknown tool"):
         # `hermes hyperactive ...` runs outside a session, where the cron tool isn't loaded.
@@ -176,6 +182,17 @@ def _result(results: dict) -> dict:
     if BRIEF_JOB_NAME in results:
         out["brief"] = results[BRIEF_JOB_NAME]
     return out
+
+
+def _in_cron_session() -> bool:
+    """True inside a Hermes cron run: the scheduler sets HERMES_CRON_SESSION for the run (a
+    session var, falling back to the process environment, as Hermes's own cron tool checks it)."""
+    try:
+        from gateway.session_context import get_session_env
+        value = get_session_env("HERMES_CRON_SESSION", "")
+    except Exception:
+        value = os.environ.get("HERMES_CRON_SESSION", "")
+    return str(value or "").strip().lower() in {"1", "true", "yes", "on"}
 
 
 def _hermes_cli(*args) -> subprocess.CompletedProcess:
@@ -233,6 +250,8 @@ def _ensure_jobs_cli(specs: list[dict]) -> dict:
 
 def remove_pulse(ctx) -> str:
     """Remove both cron jobs and shims. The data (goals, history) stays unless deleted by hand."""
+    if _in_cron_session():
+        return "Can't change cron jobs from inside a cron run."
     removed = []
     listed = json.loads(ctx.dispatch_tool("cronjob_manage", {"action": "list"}) or "{}")
     if str(listed.get("error", "")).startswith("Unknown tool"):
@@ -479,6 +498,8 @@ def _command(ctx, handlers, raw: str) -> str:
     try:
         if cmd == "setup":
             r = ensure_pulse(ctx)
+            if r.get("skipped"):
+                return f"Pulse job not changed: {r['skipped']}."
             cfg = _settings(ctx)
             state = "created" if r.get("created") else ("updated" if r.get("updated") else "already running")
             return (f"Pulse job {state}: {cfg['every']}, delivering to {cfg['deliver']}"

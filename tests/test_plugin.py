@@ -1,6 +1,7 @@
 """register() against a real Hermes PluginManager (pattern: hermes-agent
 tests/hermes_cli/test_plugin_api_compat.py). Skipped when Hermes isn't importable."""
 
+import json
 import shutil
 from pathlib import Path
 
@@ -149,3 +150,55 @@ def test_card_result_states_the_configured_timing(loaded):
     assert "re-asked 1m" in low and "applied" in low
     money = plugin.module._card_timing("money", "")
     assert "re-asked 1h" in money and "never decided" in money and "applied" not in money
+
+
+def test_cli_fallback_is_skipped_in_a_cron_session(loaded, monkeypatch):
+    # In a cron run the self-heal must not change cron jobs through the `hermes cron` CLI.
+    _manager, plugin = loaded
+    mod = plugin.module
+    cli = []
+    monkeypatch.setattr(mod, "_hermes_cli", lambda *a: cli.append(a) or
+                        mod.subprocess.CompletedProcess(a, 0, "", ""))
+
+    class Ctx:
+        def get_config(self, key, default=None):
+            return {"deliver": "local"}.get(key, default)
+
+        def dispatch_tool(self, name, args):
+            return json.dumps({"error": f"Unknown tool: {name}"})
+
+    monkeypatch.setenv("HERMES_CRON_SESSION", "1")
+    assert mod._in_cron_session()
+    assert "skipped" in mod.ensure_pulse(Ctx())
+    assert "cron run" in mod.remove_pulse(Ctx())
+    assert cli == []
+    monkeypatch.delenv("HERMES_CRON_SESSION")
+    assert not mod._in_cron_session()
+    mod.ensure_pulse(Ctx())  # outside a session (`hermes hyperactive ...`) the CLI is still the way
+    assert cli and cli[0][:2] == ("cron", "list")
+
+
+def test_a_cron_session_never_dispatches_the_cron_tool(loaded, monkeypatch):
+    # The real registry hands cronjob_manage to dispatch_tool inside a cron run even when the run's
+    # toolsets leave it out (cron.allow_agent_scheduling off), so the guard must come before the call.
+    import tools.cronjob_tools  # noqa: F401  registers cronjob_manage, as a gateway process does
+    from tools.registry import registry
+    _manager, plugin = loaded
+    mod = plugin.module
+    monkeypatch.setattr(mod, "_hermes_cli", lambda *a: pytest.fail(f"hermes CLI called: {a}"))
+    calls = []
+
+    class Ctx:
+        def get_config(self, key, default=None):
+            return {"deliver": "local"}.get(key, default)
+
+        def dispatch_tool(self, name, args):
+            calls.append((name, args))
+            return registry.dispatch(name, args)
+
+    monkeypatch.setenv("HERMES_CRON_SESSION", "1")
+    assert "Unknown tool" not in registry.dispatch("cronjob_manage", {"action": "list"})
+    assert "skipped" in mod.ensure_pulse(Ctx())
+    assert "cron run" in mod.remove_pulse(Ctx())
+    assert "not changed" in mod._command(Ctx(), mod._make_handlers(Ctx()), "setup")
+    assert calls == []
