@@ -104,7 +104,8 @@ schedules its own check-ins. A gateway (`hermes gateway`) has to be running for 
 
 Local times follow Hermes's `timezone` setting (or `HERMES_TIMEZONE`), else the machine's.
 
-Settings changes reach the cron job at the next session start or `hermes hyperactive setup`.
+Settings changes reach the cron job at the next session start or `hermes hyperactive setup`. A cron run
+never changes cron jobs (whatever `cron.allow_agent_scheduling` says); the next ordinary session does.
 
 ## Disclosure
 
