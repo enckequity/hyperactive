@@ -252,8 +252,7 @@ def test_setup_creates_three_jobs_and_shims(loaded):
 
 
 def test_cli_fallback_is_skipped_in_a_cron_session(loaded, monkeypatch):
-    # In a cron run with cron.allow_agent_scheduling off the cron tool isn't loaded; the self-heal
-    # must not go around that through the `hermes cron` CLI.
+    # In a cron run the self-heal must not change cron jobs through the `hermes cron` CLI.
     _manager, plugin = loaded
     mod = plugin.module
     cli = []
@@ -306,3 +305,29 @@ def test_level_settings_accept_yaml_booleans(loaded):
     level = plugin.module._level
     assert [level(v) for v in (True, False, "on", " Ask ", "OFF", None, "yes", 3)] == \
         ["on", "off", "on", "ask", "off", "ask", "ask", "ask"]
+
+
+def test_a_cron_session_never_dispatches_the_cron_tool(loaded, monkeypatch):
+    # The real registry hands cronjob_manage to dispatch_tool inside a cron run even when the run's
+    # toolsets leave it out (cron.allow_agent_scheduling off), so the guard must come before the call.
+    import tools.cronjob_tools  # noqa: F401  registers cronjob_manage, as a gateway process does
+    from tools.registry import registry
+    _manager, plugin = loaded
+    mod = plugin.module
+    monkeypatch.setattr(mod, "_hermes_cli", lambda *a: pytest.fail(f"hermes CLI called: {a}"))
+    calls = []
+
+    class Ctx:
+        def get_config(self, key, default=None):
+            return {"deliver": "local"}.get(key, default)
+
+        def dispatch_tool(self, name, args):
+            calls.append((name, args))
+            return registry.dispatch(name, args)
+
+    monkeypatch.setenv("HERMES_CRON_SESSION", "1")
+    assert "Unknown tool" not in registry.dispatch("cronjob_manage", {"action": "list"})
+    assert "skipped" in mod.ensure_pulse(Ctx())
+    assert "cron run" in mod.remove_pulse(Ctx())
+    assert "not changed" in mod._command(Ctx(), mod._make_handlers(Ctx()), "setup")
+    assert calls == []

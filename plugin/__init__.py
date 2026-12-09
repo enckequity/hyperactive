@@ -164,12 +164,13 @@ def ensure_pulse(ctx) -> dict:
     _write_shims(data_dir)
     specs = _job_specs(cfg)
 
+    if _in_cron_session():
+        # A cron run never changes cron jobs: not through the cron tool (dispatch_tool reaches it
+        # even when the run's toolsets leave it out) and not through `hermes cron` behind its back.
+        # The next ordinary session heals the jobs.
+        return {"skipped": "cron session; cron jobs are changed outside cron runs"}
     listed = json.loads(ctx.dispatch_tool("cronjob_manage", {"action": "list"}) or "{}")
     if str(listed.get("error", "")).startswith("Unknown tool"):
-        if _in_cron_session():
-            # Inside a cron run the cron tool is missing because cron.allow_agent_scheduling is
-            # off. Respect that: no `hermes cron` behind its back.
-            return {"skipped": "cron session; cron.allow_agent_scheduling is off"}
         # `hermes hyperactive ...` runs outside a session, where the cron tool isn't loaded.
         return _ensure_jobs_cli(specs)
     existing = {j.get("name"): j for j in listed.get("jobs", [])}
@@ -274,11 +275,11 @@ def _ensure_jobs_cli(specs: list[dict]) -> dict:
 
 def remove_pulse(ctx) -> str:
     """Remove the cron jobs and shims. The data (goals, history) stays unless deleted by hand."""
+    if _in_cron_session():
+        return "Can't change cron jobs from inside a cron run."
     removed = []
     listed = json.loads(ctx.dispatch_tool("cronjob_manage", {"action": "list"}) or "{}")
     if str(listed.get("error", "")).startswith("Unknown tool"):
-        if _in_cron_session():
-            return "Can't change cron jobs from inside a cron run (cron.allow_agent_scheduling is off)."
         for job in _cli_jobs().values():
             if _hermes_cli("cron", "remove", job["id"]).returncode == 0:
                 removed.append(f"cron job {job['name']}")
@@ -760,6 +761,8 @@ def _command(ctx, handlers, raw: str) -> str:
     try:
         if cmd == "setup":
             r = ensure_pulse(ctx)
+            if r.get("skipped"):
+                return f"Pulse job not changed: {r['skipped']}."
             cfg = _settings(ctx)
             state = "created" if r.get("created") else ("updated" if r.get("updated") else "already running")
             return (f"Pulse job {state}: {cfg['every']}, delivering to {cfg['deliver']}"
